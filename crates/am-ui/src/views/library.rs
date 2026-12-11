@@ -146,25 +146,23 @@ pub fn render(
         );
     }
 
+    let random_hover = tokens.fg().with_alpha(0.08);
     actions = actions
         .child(
             div()
                 .id("library-random-album")
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .h(px(36.0))
-                .px_3p5()
-                .rounded(px(tokens.shape.full))
-                .bg(tokens.accent_container())
-                .text_color(tokens.on_accent_container())
-                .text_size(px(tokens.type_scale.label_large))
-                .font_weight(FontWeight::SEMIBOLD)
+                .justify_center()
+                .size(px(34.0))
+                .rounded(px(17.0))
+                .bg(tokens.surface_low())
+                .border_1()
+                .border_color(tokens.outline_variant().with_alpha(0.6))
                 .cursor_pointer()
-                .hover(|style| style.opacity(0.88))
+                .hover(move |style| style.bg(random_hover))
                 .on_click(random_album)
-                .child(icon(Icon::Dices, 15.0, tokens.on_accent_container()))
-                .child("Random Album"),
+                .child(icon(Icon::Dices, 16.0, tokens.fg_variant())),
         )
         .child(refresh_icon_button("library-sync", tokens).on_click(sync));
 

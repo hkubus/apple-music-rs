@@ -36,6 +36,10 @@ pub type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct CollectionViewState {
     pub card: MediaCard,
     pub tracks: Vec<Song>,
+    pub description: Option<String>,
+    pub tagline: Option<String>,
+    pub selected: HashSet<usize>,
+    pub last_selected: Option<usize>,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -698,6 +702,12 @@ impl AppleMusicApp {
                     self.close_context_menu(cx);
                 } else if self.create_playlist_modal.is_some() {
                     self.close_create_playlist_modal(cx);
+                } else if self
+                    .active_collection
+                    .as_ref()
+                    .is_some_and(|c| !c.selected.is_empty())
+                {
+                    self.clear_collection_selection(cx);
                 } else if self.state.right_panel != RightPanel::None {
                     self.close_right_panel(cx);
                 } else if self.state.route == Route::Collection {
@@ -811,6 +821,8 @@ impl AppleMusicApp {
             self.ensure_artwork(url, cx);
         }
 
+        let (cached_desc, cached_tagline) = self.cached_collection_details(&card);
+
         if !self.runtime.is_authenticated() {
             let tracks: Vec<Song> = self
                 .library
@@ -825,6 +837,10 @@ impl AppleMusicApp {
             self.active_collection = Some(CollectionViewState {
                 card,
                 tracks,
+                description: cached_desc,
+                tagline: cached_tagline,
+                selected: HashSet::new(),
+                last_selected: None,
                 loading: false,
                 error: None,
             });
@@ -837,9 +853,36 @@ impl AppleMusicApp {
         self.active_collection = Some(CollectionViewState {
             card: card.clone(),
             tracks: Vec::new(),
+            description: cached_desc,
+            tagline: cached_tagline,
+            selected: HashSet::new(),
+            last_selected: None,
             loading: true,
             error: None,
         });
+
+        let details_rx = self.runtime.collection_details(card.clone());
+        let details_card_id = card_id.clone();
+        cx.spawn(async move |weak, cx| {
+            if let Ok((desc, tagline)) = await_task(details_rx).await {
+                let _ = weak.update(cx, |app, cx| {
+                    let Some(active) = app.active_collection.as_mut() else {
+                        return;
+                    };
+                    if active.card.id != details_card_id {
+                        return;
+                    }
+                    if desc.is_some() {
+                        active.description = desc;
+                    }
+                    if tagline.is_some() {
+                        active.tagline = tagline;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
 
         let receiver = self.runtime.collection_tracks(card);
         cx.spawn(async move |weak, cx| {
@@ -941,6 +984,216 @@ impl AppleMusicApp {
     /// Open a collection card in the Album / Playlist / Artist detail view.
     pub fn play_collection(&mut self, card: &MediaCard, cx: &mut Context<Self>) {
         self.open_collection(card.clone(), cx);
+    }
+
+    /// Look up any already-cached description and genre/year tagline for `card`.
+    fn cached_collection_details(&self, card: &MediaCard) -> (Option<String>, Option<String>) {
+        match card.kind {
+            CardKind::Album => {
+                let album = self
+                    .library
+                    .albums
+                    .iter()
+                    .chain(self.results.albums.iter())
+                    .find(|a| a.id == card.id);
+                let Some(album) = album else {
+                    return (None, None);
+                };
+                let desc = album
+                    .attributes
+                    .editorial_notes
+                    .as_ref()
+                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                    .map(crate::runtime::clean_editorial_text)
+                    .filter(|s| !s.is_empty());
+                let mut parts = Vec::new();
+                if let Some(genre) = album
+                    .attributes
+                    .genre_names
+                    .iter()
+                    .find(|g| !g.eq_ignore_ascii_case("music"))
+                    .or_else(|| album.attributes.genre_names.first())
+                {
+                    parts.push(genre.to_uppercase());
+                }
+                if let Some(date) = album.attributes.release_date.as_deref()
+                    && let Some(year) = date.get(..4)
+                {
+                    parts.push(year.to_string());
+                }
+                let tagline = (!parts.is_empty()).then(|| parts.join(" \u{00b7} "));
+                (desc, tagline)
+            }
+            CardKind::Playlist => {
+                let pl = self
+                    .library
+                    .playlists
+                    .iter()
+                    .chain(self.results.playlists.iter())
+                    .find(|p| p.id == card.id);
+                let desc = pl
+                    .and_then(|p| p.attributes.description.as_ref())
+                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                    .map(crate::runtime::clean_editorial_text)
+                    .filter(|s| !s.is_empty());
+                (desc, None)
+            }
+            CardKind::Artist => (None, None),
+        }
+    }
+
+    /// Single-click selection inside the active album/playlist view (supports Ctrl & Shift).
+    pub fn select_collection_track(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_collection.as_mut() else {
+            return;
+        };
+        if index >= active.tracks.len() {
+            return;
+        }
+        if shift && let Some(anchor) = active.last_selected {
+            let (lo, hi) = if anchor <= index {
+                (anchor, index)
+            } else {
+                (index, anchor)
+            };
+            if !ctrl {
+                active.selected.clear();
+            }
+            for i in lo..=hi {
+                active.selected.insert(i);
+            }
+        } else if ctrl {
+            if !active.selected.remove(&index) {
+                active.selected.insert(index);
+            }
+            active.last_selected = Some(index);
+        } else if active.selected.len() == 1 && active.selected.contains(&index) {
+            active.selected.clear();
+            active.last_selected = None;
+        } else {
+            active.selected.clear();
+            active.selected.insert(index);
+            active.last_selected = Some(index);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_collection_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.active_collection.as_mut()
+            && !active.selected.is_empty()
+        {
+            active.selected.clear();
+            active.last_selected = None;
+            cx.notify();
+        }
+    }
+
+    fn selected_collection_songs(&self) -> Vec<Song> {
+        let Some(active) = self.active_collection.as_ref() else {
+            return Vec::new();
+        };
+        let mut indices: Vec<usize> = active.selected.iter().copied().collect();
+        indices.sort_unstable();
+        indices
+            .into_iter()
+            .filter_map(|i| active.tracks.get(i).cloned())
+            .collect()
+    }
+
+    /// Bulk-enqueue all selected tracks in the active collection (Play Next or Add to Queue).
+    pub fn enqueue_selected_collection_tracks(&mut self, play_next: bool, cx: &mut Context<Self>) {
+        let songs = self.selected_collection_songs();
+        if songs.is_empty() {
+            return;
+        }
+        let count = songs.len();
+        let storefront = self.storefront.clone();
+        let items: Vec<QueueItem> = songs
+            .iter()
+            .map(|s| QueueItem::from_song(s, &storefront))
+            .collect();
+        for item in &items {
+            if let Some(url) = item.artwork_url.clone() {
+                self.ensure_artwork(url, cx);
+            }
+        }
+        let op = if play_next {
+            self.runtime.enqueue_many_next(items)
+        } else {
+            self.runtime.enqueue_many_back(items)
+        };
+        let msg = if play_next {
+            format!("Playing {count} selected track{} next", if count == 1 { "" } else { "s" })
+        } else {
+            format!("Added {count} selected track{} to queue", if count == 1 { "" } else { "s" })
+        };
+        self.clear_collection_selection(cx);
+        cx.spawn(async move |weak, cx| {
+            let res = await_task(op).await;
+            let _ = weak.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.state.status_message = Some(msg);
+                    app.refresh_snapshot(cx);
+                }
+                Err(err) => {
+                    app.state.status_message = Some(format!("Queue error: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Bulk-favorite all selected tracks in the active collection.
+    pub fn favorite_selected_collection_tracks(&mut self, cx: &mut Context<Self>) {
+        let songs = self.selected_collection_songs();
+        if songs.is_empty() {
+            return;
+        }
+        let count = songs.len();
+        for song in &songs {
+            let key = song.playable_id().to_string();
+            self.state.favorites.insert(key);
+            drop(
+                self.runtime
+                    .set_song_favorite(song.id.clone(), song.is_library(), true),
+            );
+        }
+        self.save_session();
+        self.clear_collection_selection(cx);
+        self.state.status_message = Some(format!(
+            "Favorited {count} track{}",
+            if count == 1 { "" } else { "s" }
+        ));
+        cx.notify();
+    }
+
+    /// Open the Create Playlist modal pre-seeded with the currently selected collection tracks.
+    pub fn create_playlist_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let songs = self.selected_collection_songs();
+        if songs.is_empty() {
+            return;
+        }
+        let count = songs.len();
+        let inputs: Vec<PlaylistTrackInput> = songs
+            .iter()
+            .map(|s| {
+                if s.is_library() {
+                    PlaylistTrackInput::library_song(s.id.clone())
+                } else {
+                    PlaylistTrackInput::catalog_song(s.playable_id().to_string())
+                }
+            })
+            .collect();
+        let label = format!("Includes {count} selected track{}", if count == 1 { "" } else { "s" });
+        self.clear_collection_selection(cx);
+        self.open_create_playlist_modal(inputs, Some(label), window, cx);
     }
 
     // ---- context menus, queue management, favorites, playlists, autoplay ----

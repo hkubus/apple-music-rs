@@ -208,6 +208,39 @@ impl AppleMusicClient {
         self.get_json(&path, &query).await
     }
 
+    /// Fetch a catalog album resource (including editorial notes, genre, release date).
+    pub async fn get_catalog_album(&self, storefront: &str, album_id: &str) -> Result<Option<Album>> {
+        let path = format!("/v1/catalog/{storefront}/albums/{album_id}");
+        let list: ResourceList<Album> = self.get_json(&path, &[]).await?;
+        Ok(list.data.into_iter().next())
+    }
+
+    /// Fetch the catalog counterpart of a library album (`GET /v1/me/library/albums/{id}/catalog`)
+    /// so editorial notes, genres, and release year are available for library albums too.
+    pub async fn get_library_album_catalog(&self, album_id: &str) -> Result<Option<Album>> {
+        let path = format!("/v1/me/library/albums/{album_id}/catalog");
+        let list: ResourceList<Album> = self.get_json(&path, &[]).await?;
+        Ok(list.data.into_iter().next())
+    }
+
+    /// Fetch a catalog playlist resource (including editorial description).
+    pub async fn get_catalog_playlist(
+        &self,
+        storefront: &str,
+        playlist_id: &str,
+    ) -> Result<Option<Playlist>> {
+        let path = format!("/v1/catalog/{storefront}/playlists/{playlist_id}");
+        let list: ResourceList<Playlist> = self.get_json(&path, &[]).await?;
+        Ok(list.data.into_iter().next())
+    }
+
+    /// Fetch a library playlist resource (including description).
+    pub async fn get_library_playlist(&self, playlist_id: &str) -> Result<Option<Playlist>> {
+        let path = format!("/v1/me/library/playlists/{playlist_id}");
+        let list: ResourceList<Playlist> = self.get_json(&path, &[]).await?;
+        Ok(list.data.into_iter().next())
+    }
+
     /// Fetch top songs for a catalog artist (`GET /v1/catalog/{storefront}/artists/{id}/view/top-songs`).
     pub async fn get_catalog_artist_top_songs(
         &self,

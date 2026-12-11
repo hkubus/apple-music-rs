@@ -73,6 +73,12 @@ pub fn now_playing_dock(
     let open_art = actions.open_now_playing.clone();
     let open_text = actions.open_now_playing.clone();
 
+    let fav_active = state
+        .now_playing
+        .as_ref()
+        .is_some_and(|now| state.favorites.contains(&now.item.track.track_id));
+    let has_track = state.now_playing.is_some();
+
     let right_column = div()
         .flex()
         .flex_col()
@@ -92,7 +98,14 @@ pub fn now_playing_dock(
                         .min_w_0()
                         .cursor_pointer()
                         .on_click(move |event, window, cx| open_text(event, window, cx))
-                        .child(identity_text(tokens, title, artist)),
+                        .child(identity_text(
+                            tokens,
+                            title,
+                            artist,
+                            has_track,
+                            fav_active,
+                            actions.toggle_favorite.clone(),
+                        )),
                 )
                 .child(
                     div()
@@ -141,25 +154,81 @@ pub fn now_playing_dock(
         .child(right_column)
 }
 
-/// Track title over artist, both clamped to a single line. The artist line is
-/// dropped while idle so "Nothing playing" sits optically centred.
-fn identity_text(tokens: &M3Tokens, title: String, artist: String) -> Div {
-    let mut text = div().flex().flex_col().flex_1().min_w_0().gap_0p5().child(
-        div()
-            .w_full()
-            .text_size(px(tokens.type_scale.title_medium))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg())
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(title),
-    );
+/// Track title (with inline favorite icon) over artist, both clamped to a single line.
+/// The artist line is dropped while idle so "Nothing playing" sits optically centred.
+fn identity_text(
+    tokens: &M3Tokens,
+    title: String,
+    artist: String,
+    has_track: bool,
+    fav_active: bool,
+    on_favorite: Handler,
+) -> Div {
+    let mut title_row = div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .w_full()
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(tokens.type_scale.title_medium))
+                .line_height(px(19.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.fg())
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(title),
+        );
+
+    if has_track {
+        let fav_color = if fav_active {
+            tokens.accent()
+        } else {
+            tokens.fg_variant().with_alpha(0.75)
+        };
+        let hover_color = tokens.accent();
+        title_row = title_row.child(
+            div()
+                .id(("dock-favorite", 0usize))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .p_0p5()
+                .cursor_pointer()
+                .hover(move |style| style.text_color(hover_color).opacity(0.9))
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_favorite(event, window, cx);
+                })
+                .child(icon(
+                    if fav_active {
+                        Icon::HeartFilled
+                    } else {
+                        Icon::Heart
+                    },
+                    14.0,
+                    fav_color,
+                )),
+        );
+    }
+
+    let mut text = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_0()
+        .child(title_row);
     if !artist.trim().is_empty() {
         text = text.child(
             div()
                 .w_full()
                 .text_size(px(tokens.type_scale.body_small))
+                .line_height(px(15.0))
                 .text_color(tokens.fg_variant())
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -265,16 +334,7 @@ fn icon_toggle_button(
 fn utility_block(tokens: &M3Tokens, state: &UiState, actions: &DockActions) -> Div {
     let lyrics_active = state.right_panel == crate::state::RightPanel::Lyrics;
     let queue_active = state.right_panel == crate::state::RightPanel::Queue;
-    let fav_active = state
-        .now_playing
-        .as_ref()
-        .is_some_and(|now| state.favorites.contains(&now.item.track.track_id));
     let autoplay_active = state.autoplay;
-    let fav_color = if fav_active {
-        tokens.accent()
-    } else {
-        tokens.fg_variant()
-    };
     let autoplay_color = if autoplay_active {
         tokens.on_accent_container()
     } else {
@@ -303,21 +363,6 @@ fn utility_block(tokens: &M3Tokens, state: &UiState, actions: &DockActions) -> D
         .items_center()
         .justify_end()
         .gap_2()
-        .child(icon_toggle_button(
-            ("dock-favorite", 0usize),
-            tokens,
-            false,
-            actions.toggle_favorite.clone(),
-            icon(
-                if fav_active {
-                    Icon::HeartFilled
-                } else {
-                    Icon::Heart
-                },
-                15.0,
-                fav_color,
-            ),
-        ))
         .child(icon_toggle_button(
             ("dock-autoplay", 0usize),
             tokens,

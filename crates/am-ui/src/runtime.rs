@@ -939,6 +939,83 @@ impl AppRuntime {
         })
     }
 
+    /// Fetch Apple Music editorial description and release/genre tagline for an album or playlist.
+    pub fn collection_details(
+        &self,
+        card: MediaCard,
+    ) -> oneshot::Receiver<Result<(Option<String>, Option<String>), String>> {
+        let client = self.client();
+        let storefront = self.storefront();
+        self.dispatch(async move {
+            let Some(client) = client else {
+                return Ok((None, None));
+            };
+            match card.kind {
+                CardKind::Album => {
+                    let album = if card.is_library {
+                        client
+                            .get_library_album_catalog(&card.id)
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        client
+                            .get_catalog_album(&storefront, &card.id)
+                            .await
+                            .ok()
+                            .flatten()
+                    };
+                    if let Some(album) = album {
+                        let desc = album
+                            .attributes
+                            .editorial_notes
+                            .as_ref()
+                            .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                            .map(clean_editorial_text)
+                            .filter(|s| !s.is_empty());
+                        let mut parts = Vec::new();
+                        if let Some(genre) = album
+                            .attributes
+                            .genre_names
+                            .iter()
+                            .find(|g| !g.eq_ignore_ascii_case("music"))
+                            .or_else(|| album.attributes.genre_names.first())
+                        {
+                            parts.push(genre.to_uppercase());
+                        }
+                        if let Some(date) = album.attributes.release_date.as_deref()
+                            && let Some(year) = date.get(..4)
+                        {
+                            parts.push(year.to_string());
+                        }
+                        let tagline = (!parts.is_empty()).then(|| parts.join(" \u{00b7} "));
+                        Ok((desc, tagline))
+                    } else {
+                        Ok((None, None))
+                    }
+                }
+                CardKind::Playlist => {
+                    let pl = if card.is_library {
+                        client.get_library_playlist(&card.id).await.ok().flatten()
+                    } else {
+                        client
+                            .get_catalog_playlist(&storefront, &card.id)
+                            .await
+                            .ok()
+                            .flatten()
+                    };
+                    let desc = pl
+                        .and_then(|p| p.attributes.description)
+                        .and_then(|n| n.short.or(n.standard))
+                        .map(|s| clean_editorial_text(&s))
+                        .filter(|s| !s.is_empty());
+                    Ok((desc, None))
+                }
+                CardKind::Artist => Ok((None, None)),
+            }
+        })
+    }
+
     // ---- live Apple Music data ------------------------------------------
 
     /// Search the Apple Music catalog (`/v1/catalog/{storefront}/search`).
@@ -1467,6 +1544,30 @@ fn card_from_media_item(item: &MediaItem) -> MediaCard {
 }
 
 /// Extracted helpers used by the sync/report path in tests.
+/// Strip lightweight HTML tags & common entities from Apple Music editorial notes.
+pub(crate) fn clean_editorial_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
