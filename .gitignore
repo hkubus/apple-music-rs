@@ -1,0 +1,11 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*.pdb
+.env
+.env.*
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.DS_Store
