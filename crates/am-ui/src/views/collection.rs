@@ -225,77 +225,6 @@ pub fn render(
         )
         .child(title_block.child(action_row));
 
-    // Bulk action bar shown when one or more tracks are selected.
-    let bulk_bar = if !collection.selected.is_empty() {
-        let count = collection.selected.len();
-        let bulk_next = cx.listener(|app, _e: &ClickEvent, _w, cx| {
-            app.enqueue_selected_collection_tracks(true, cx);
-        });
-        let bulk_queue = cx.listener(|app, _e: &ClickEvent, _w, cx| {
-            app.enqueue_selected_collection_tracks(false, cx);
-        });
-        let bulk_fav = cx.listener(|app, _e: &ClickEvent, _w, cx| {
-            app.favorite_selected_collection_tracks(cx);
-        });
-        let bulk_pl = cx.listener(|app, _e: &ClickEvent, window, cx| {
-            app.create_playlist_from_selection(window, cx);
-        });
-        let bulk_clear = cx.listener(|app, _e: &ClickEvent, _w, cx| {
-            app.clear_collection_selection(cx);
-        });
-        let hover = tokens.fg().with_alpha(0.08);
-        let pill = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded(px(tokens.shape.full))
-                .bg(tokens.surface_high())
-                .text_size(px(tokens.type_scale.label_medium))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.fg())
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(label)
-        };
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_4()
-                .py_2()
-                .rounded(px(tokens.shape.large))
-                .bg(tokens.accent_container().with_alpha(0.45))
-                .border_1()
-                .border_color(tokens.accent().with_alpha(0.35))
-                .child(
-                    div()
-                        .text_size(px(tokens.type_scale.label_large))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg())
-                        .child(format!(
-                            "{count} track{} selected",
-                            if count == 1 { "" } else { "s" }
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(pill("bulk-play-next", "Play Next").on_click(bulk_next))
-                        .child(pill("bulk-add-queue", "Add to Queue").on_click(bulk_queue))
-                        .child(pill("bulk-favorite", "Favorite").on_click(bulk_fav))
-                        .child(pill("bulk-playlist", "+ New Playlist").on_click(bulk_pl))
-                        .child(pill("bulk-clear", "Clear").on_click(bulk_clear)),
-                ),
-        )
-    } else {
-        None
-    };
-
     let body: Div = if collection.loading {
         empty_state(
             tokens,
@@ -324,10 +253,12 @@ pub fn render(
             let hover_bg = if selected {
                 tokens.accent_container().with_alpha(0.55)
             } else {
-                tokens.fg().with_alpha(0.06)
+                tokens.fg().with_alpha(0.08)
             };
             let row_bg = if selected {
                 tokens.accent_container().with_alpha(0.42)
+            } else if index % 2 == 1 {
+                tokens.fg().with_alpha(0.03)
             } else {
                 tokens.fg().with_alpha(0.0)
             };
@@ -357,14 +288,36 @@ pub fn render(
             let on_ctx = cx.listener(
                 move |app: &mut AppleMusicApp, event: &MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
-                    app.open_context_menu(
-                        ContextMenuTarget::Song {
-                            song: song_for_ctx.clone(),
-                            source: SongPlaySource::CollectionTrack(index),
-                        },
-                        event.position,
-                        cx,
-                    );
+                    let bulk_songs = app.active_collection.as_ref().and_then(|c| {
+                        if c.selected.len() > 1 && c.selected.contains(&index) {
+                            let mut indices: Vec<usize> = c.selected.iter().copied().collect();
+                            indices.sort_unstable();
+                            Some(
+                                indices
+                                    .into_iter()
+                                    .filter_map(|i| c.tracks.get(i).cloned())
+                                    .collect::<Vec<_>>(),
+                            )
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(songs) = bulk_songs {
+                        app.open_context_menu(
+                            ContextMenuTarget::BulkSongs { songs },
+                            event.position,
+                            cx,
+                        );
+                    } else {
+                        app.open_context_menu(
+                            ContextMenuTarget::Song {
+                                song: song_for_ctx.clone(),
+                                source: SongPlaySource::CollectionTrack(index),
+                            },
+                            event.position,
+                            cx,
+                        );
+                    }
                 },
             );
 
@@ -390,6 +343,7 @@ pub fn render(
                     div()
                         .absolute()
                         .inset_0()
+                        .rounded(px(tokens.shape.small))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -477,7 +431,7 @@ pub fn render(
         list
     };
 
-    let mut page = div()
+    div()
         .id("collection")
         .flex()
         .flex_col()
@@ -492,13 +446,8 @@ pub fn render(
                 .items_center()
                 .child(outlined_pill("collection-back", tokens, "\u{2190} Back").on_click(back)),
         )
-        .child(hero);
-
-    if let Some(bar) = bulk_bar {
-        page = page.child(bar);
-    }
-
-    page.child(body)
+        .child(hero)
+        .child(body)
 }
 
 /// Unused helper kept for potential callers; caption is imported for consistency.

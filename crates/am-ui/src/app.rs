@@ -1716,21 +1716,21 @@ impl AppleMusicApp {
         .detach();
     }
 
-    pub fn add_track_to_playlist(
+    pub fn add_tracks_to_playlist(
         &mut self,
         playlist_id: String,
         playlist_name: String,
-        track: PlaylistTrackInput,
-        track_name: String,
+        tracks: Vec<PlaylistTrackInput>,
+        label: String,
         cx: &mut Context<Self>,
     ) {
-        let receiver = self.runtime.add_tracks_to_playlist(playlist_id, vec![track]);
+        let receiver = self.runtime.add_tracks_to_playlist(playlist_id, tracks);
         cx.spawn(async move |weak, cx| {
             let res = await_task(receiver).await;
             let _ = weak.update(cx, |app, cx| match res {
                 Ok(()) => {
                     app.state.status_message =
-                        Some(format!("Added \"{track_name}\" to \"{playlist_name}\""));
+                        Some(format!("Added {label} to \"{playlist_name}\""));
                     cx.notify();
                 }
                 Err(err) => {

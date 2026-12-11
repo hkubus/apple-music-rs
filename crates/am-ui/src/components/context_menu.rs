@@ -27,6 +27,9 @@ pub enum ContextMenuTarget {
         song: Song,
         source: SongPlaySource,
     },
+    BulkSongs {
+        songs: Vec<Song>,
+    },
     Collection {
         card: MediaCard,
     },
@@ -125,6 +128,9 @@ pub fn render_context_menu(
         panel = match &menu.target {
             ContextMenuTarget::Song { song, source } => {
                 render_song_menu(app, song, source, tokens, panel, cx)
+            }
+            ContextMenuTarget::BulkSongs { songs } => {
+                render_bulk_songs_menu(songs, tokens, panel, cx)
             }
             ContextMenuTarget::Collection { card } => {
                 render_collection_menu(app, card, tokens, panel, cx)
@@ -315,6 +321,55 @@ fn render_song_menu(
     panel
 }
 
+fn render_bulk_songs_menu(
+    songs: &[Song],
+    tokens: &M3Tokens,
+    panel: Stateful<Div>,
+    cx: &mut Context<AppleMusicApp>,
+) -> Stateful<Div> {
+    let count = songs.len();
+    let on_play_next = cx.listener(|app, _e: &ClickEvent, _w, cx| {
+        app.close_context_menu(cx);
+        app.enqueue_selected_collection_tracks(true, cx);
+    });
+    let on_add_queue = cx.listener(|app, _e: &ClickEvent, _w, cx| {
+        app.close_context_menu(cx);
+        app.enqueue_selected_collection_tracks(false, cx);
+    });
+    let on_fav = cx.listener(|app, _e: &ClickEvent, _w, cx| {
+        app.close_context_menu(cx);
+        app.favorite_selected_collection_tracks(cx);
+    });
+    let on_pick_playlist = cx.listener(|app, _e: &ClickEvent, _w, cx| {
+        app.open_context_playlist_picker(cx);
+    });
+    let on_clear = cx.listener(|app, _e: &ClickEvent, _w, cx| {
+        app.close_context_menu(cx);
+        app.clear_collection_selection(cx);
+    });
+
+    panel
+        .child(menu_header(
+            tokens,
+            &format!("{count} tracks selected"),
+            "Bulk actions",
+        ))
+        .child(menu_row("ctx-bulk-next", tokens, Icon::ListPlus, "Play Next", false, on_play_next))
+        .child(menu_row("ctx-bulk-queue", tokens, Icon::Queue, "Add to Queue", false, on_add_queue))
+        .child(menu_divider(tokens))
+        .child(menu_row("ctx-bulk-fav", tokens, Icon::Heart, "Favorite All", false, on_fav))
+        .child(menu_row(
+            "ctx-bulk-playlist",
+            tokens,
+            Icon::Plus,
+            "Add to Playlist\u{2026}",
+            false,
+            on_pick_playlist,
+        ))
+        .child(menu_divider(tokens))
+        .child(menu_row("ctx-bulk-clear", tokens, Icon::Close, "Clear Selection", false, on_clear))
+}
+
 fn render_collection_menu(
     app: &AppleMusicApp,
     card: &MediaCard,
@@ -485,40 +540,50 @@ fn render_playlist_picker(
     mut panel: Stateful<Div>,
     cx: &mut Context<AppleMusicApp>,
 ) -> Stateful<Div> {
-    let track_input = match &menu.target {
+    let track_inputs: (Vec<PlaylistTrackInput>, Option<String>) = match &menu.target {
         ContextMenuTarget::Song { song, .. } => {
-            if song.is_library() {
-                Some((
-                    PlaylistTrackInput::library_song(song.id.clone()),
-                    song.attributes.name.clone(),
-                ))
+            let input = if song.is_library() {
+                PlaylistTrackInput::library_song(song.id.clone())
             } else {
-                Some((
-                    PlaylistTrackInput::catalog_song(song.playable_id().to_string()),
-                    song.attributes.name.clone(),
-                ))
-            }
+                PlaylistTrackInput::catalog_song(song.playable_id().to_string())
+            };
+            (vec![input], Some(format!("\"{}\"", song.attributes.name)))
         }
-        ContextMenuTarget::QueueItem { item, .. } => Some((
-            if item.track.is_library {
+        ContextMenuTarget::BulkSongs { songs } => {
+            let inputs = songs
+                .iter()
+                .map(|song| {
+                    if song.is_library() {
+                        PlaylistTrackInput::library_song(song.id.clone())
+                    } else {
+                        PlaylistTrackInput::catalog_song(song.playable_id().to_string())
+                    }
+                })
+                .collect();
+            let count = songs.len();
+            (
+                inputs,
+                Some(format!("{count} track{}", if count == 1 { "" } else { "s" })),
+            )
+        }
+        ContextMenuTarget::QueueItem { item, .. } => {
+            let input = if item.track.is_library {
                 PlaylistTrackInput::library_song(item.track.track_id.clone())
             } else {
                 PlaylistTrackInput::catalog_song(item.track.track_id.clone())
-            },
-            item.title.clone(),
-        )),
-        ContextMenuTarget::Collection { .. } => None,
+            };
+            (vec![input], Some(format!("\"{}\"", item.title)))
+        }
+        ContextMenuTarget::Collection { .. } => (Vec::new(), None),
     };
 
     let on_new = {
-        let seed = track_input.clone();
+        let (tracks, label) = track_inputs.clone();
         cx.listener(move |app, _e: &ClickEvent, window, cx| {
             app.close_context_menu(cx);
-            let (tracks, label) = match seed.clone() {
-                Some((t, name)) => (vec![t], Some(format!("Includes \"{name}\""))),
-                None => (Vec::new(), None),
-            };
-            app.open_create_playlist_modal(tracks, label, window, cx);
+            app.clear_collection_selection(cx);
+            let seed_label = label.clone().map(|l| format!("Includes {l}"));
+            app.open_create_playlist_modal(tracks.clone(), seed_label, window, cx);
         })
     };
 
@@ -558,11 +623,13 @@ fn render_playlist_picker(
         for (idx, pl) in app.library.playlists.iter().enumerate() {
             let pl_id = pl.id.clone();
             let pl_name = pl.attributes.name.clone();
-            let seed = track_input.clone();
+            let (tracks, label) = track_inputs.clone();
             let on_pick = cx.listener(move |app, _e: &ClickEvent, _w, cx| {
                 app.close_context_menu(cx);
-                if let Some((track, track_name)) = seed.clone() {
-                    app.add_track_to_playlist(pl_id.clone(), pl_name.clone(), track, track_name, cx);
+                app.clear_collection_selection(cx);
+                if !tracks.is_empty() {
+                    let desc = label.clone().unwrap_or_else(|| "tracks".to_string());
+                    app.add_tracks_to_playlist(pl_id.clone(), pl_name.clone(), tracks.clone(), desc, cx);
                 }
             });
             list = list.child(menu_row(

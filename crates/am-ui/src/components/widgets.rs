@@ -378,13 +378,19 @@ pub fn track_button(
     prefix: &'static str,
     index: usize,
 ) -> Stateful<Div> {
-    let hover = tokens.fg().with_alpha(0.06);
+    let hover = tokens.fg().with_alpha(0.08);
+    let stripe = if index % 2 == 1 {
+        tokens.fg().with_alpha(0.03)
+    } else {
+        tokens.fg().with_alpha(0.0)
+    };
     div()
         .id((prefix, index))
         .w_full()
         .min_w_0()
         .cursor_pointer()
-        .rounded(px(tokens.shape.large))
+        .rounded(px(tokens.shape.medium))
+        .bg(stripe)
         .hover(move |style| style.bg(hover))
-        .child(track_row(tokens, artwork, row, tokens.shape.large))
+        .child(track_row(tokens, artwork, row, tokens.shape.medium))
 }
