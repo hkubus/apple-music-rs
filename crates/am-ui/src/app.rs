@@ -1,18 +1,24 @@
 //! Root `gpui` view: state ownership, live runtime wiring, and window boot.
 
+use crate::components::context_menu::{
+    ContextMenuState, ContextMenuTarget, CreatePlaylistModal, PlaylistModalField,
+    render_context_menu, render_create_playlist_modal,
+};
 use crate::components::icons::{EmbeddedAssets, Icon, icon};
 use crate::components::now_playing::{DockActions, now_playing_dock};
-use crate::data::{LibrarySnapshot, MediaCard, SearchSnapshot, demo_lyrics, demo_snapshot};
+use crate::data::{CardKind, LibrarySnapshot, MediaCard, SearchSnapshot, demo_lyrics, demo_snapshot};
 use crate::runtime::{ARTWORK_SIZE, AppRuntime, ArtworkMap, LibrarySyncReport, await_task};
 use crate::state::{RightPanel, Route, SessionState, UiState};
 use crate::theme::{AlphaExt, M3Theme, M3Tokens};
 use crate::views;
-use am_api::{Artwork, Song};
-use am_core::{AppEvent, PlaybackSnapshot, PlaybackStatus, QueueItem};
+use am_api::{Artwork, PlaylistTrackInput, Song};
+use am_core::{AppEvent, PlaybackSnapshot, PlaybackStatus, QueueItem, RepeatMode};
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, QuitMode, Render,
-    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point,
+    QuitMode, Render, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*,
+    px, size,
 };
+use rand::seq::{IndexedRandom, SliceRandom};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -54,6 +60,17 @@ pub struct AppleMusicApp {
     pub root_focus: FocusHandle,
     pub search_focus: FocusHandle,
     pub token_focus: FocusHandle,
+    pub playlist_modal_focus: FocusHandle,
+    /// Open right-click / `...` context menu, if any.
+    pub context_menu: Option<ContextMenuState>,
+    /// Open "Create New Playlist" modal dialog, if any.
+    pub create_playlist_modal: Option<CreatePlaylistModal>,
+    /// Current window viewport dimensions `(width, height)` in pixels.
+    pub viewport_size: (f32, f32),
+    /// Last album ID chosen by "Random Album" to avoid back-to-back repeats.
+    last_random_album_id: Option<String>,
+    /// Guards against overlapping Autoplay fetches.
+    autoplay_in_flight: bool,
     /// Saved volume before pressing `m` to mute, so unmuting restores it.
     pre_mute_volume: f32,
     /// Items handed to the controller, so queue rows can jump by index.
@@ -106,6 +123,8 @@ impl AppleMusicApp {
         ui_state.set_volume(session.volume);
         ui_state.shuffle = session.shuffle;
         ui_state.repeat = session.repeat;
+        ui_state.autoplay = session.autoplay;
+        ui_state.favorites = session.favorites.into_iter().collect();
         ui_state.library_tab = session.library_tab;
         ui_state.right_panel = session.right_panel;
         ui_state.lyrics_follow = session.lyrics_follow;
@@ -128,6 +147,8 @@ impl AppleMusicApp {
                 open_now_playing: Rc::new(|_, _, _| {}),
                 toggle_lyrics: Rc::new(|_, _, _| {}),
                 toggle_queue: Rc::new(|_, _, _| {}),
+                toggle_favorite: Rc::new(|_, _, _| {}),
+                toggle_autoplay: Rc::new(|_, _, _| {}),
                 seek_preview: Rc::new(|_, _, _| {}),
                 seek: Rc::new(|_, _, _| {}),
                 volume_start: Rc::new(|_, _, _| {}),
@@ -138,6 +159,12 @@ impl AppleMusicApp {
             root_focus: cx.focus_handle(),
             search_focus: cx.focus_handle(),
             token_focus: cx.focus_handle(),
+            playlist_modal_focus: cx.focus_handle(),
+            context_menu: None,
+            create_playlist_modal: None,
+            viewport_size: (1280.0, 820.0),
+            last_random_album_id: None,
+            autoplay_in_flight: false,
             pre_mute_volume: if session.volume > 0.01 {
                 session.volume
             } else {
@@ -218,6 +245,8 @@ impl AppleMusicApp {
             volume: self.state.volume,
             shuffle: self.state.shuffle,
             repeat: self.state.repeat,
+            autoplay: self.state.autoplay,
+            favorites: self.state.favorites.iter().cloned().collect(),
             dark_mode: self.tokens.is_dark(),
             library_tab: self.state.library_tab,
             right_panel: self.state.right_panel,
@@ -254,6 +283,12 @@ impl AppleMusicApp {
             })),
             toggle_queue: Rc::new(cx.listener(|app, _event: &ClickEvent, _window, cx| {
                 app.toggle_right_panel(RightPanel::Queue, cx);
+            })),
+            toggle_favorite: Rc::new(cx.listener(|app, _event: &ClickEvent, _window, cx| {
+                app.toggle_current_favorite(cx);
+            })),
+            toggle_autoplay: Rc::new(cx.listener(|app, _event: &ClickEvent, _window, cx| {
+                app.toggle_autoplay(cx);
             })),
             seek_preview: Rc::new(cx.processor(|app, fraction: f32, _window, cx| {
                 app.preview_seek(fraction, cx);
@@ -377,6 +412,11 @@ impl AppleMusicApp {
             AppEvent::RepeatModeChanged(mode) => self.state.repeat = mode,
             AppEvent::LibrarySynced => self.reload_from_cache(cx),
             AppEvent::QueueChanged => self.refresh_snapshot(cx),
+            AppEvent::QueueExhausted(last_item) => {
+                if self.state.autoplay && self.state.repeat == RepeatMode::Off {
+                    self.trigger_autoplay(last_item, cx);
+                }
+            }
             AppEvent::Error(message) => self.state.status_message = Some(message),
         }
         cx.notify();
@@ -500,6 +540,14 @@ impl AppleMusicApp {
     }
 
     pub fn skip_next(&mut self, cx: &mut Context<Self>) {
+        if self.state.up_next.is_empty()
+            && self.state.autoplay
+            && self.state.repeat == RepeatMode::Off
+        {
+            let seed = self.state.now_playing.as_ref().map(|n| n.item.clone());
+            self.trigger_autoplay(seed, cx);
+            return;
+        }
         let receiver = self.runtime.next();
         self.finish_skip(receiver, cx);
     }
@@ -601,8 +649,12 @@ impl AppleMusicApp {
             return;
         }
 
-        // Never hijack typing while the search bar or Settings token box is focused.
-        if self.search_focus.is_focused(window) || self.token_focus.is_focused(window) {
+        // Never hijack typing while the search bar, Settings token box, or playlist modal is focused.
+        if self.search_focus.is_focused(window)
+            || self.token_focus.is_focused(window)
+            || self.playlist_modal_focus.is_focused(window)
+            || self.create_playlist_modal.is_some()
+        {
             return;
         }
 
@@ -642,7 +694,11 @@ impl AppleMusicApp {
             "1" => self.go_top_route(Route::Home, cx),
             "2" => self.go_top_route(Route::Library, cx),
             "escape" => {
-                if self.state.right_panel != RightPanel::None {
+                if self.context_menu.is_some() {
+                    self.close_context_menu(cx);
+                } else if self.create_playlist_modal.is_some() {
+                    self.close_create_playlist_modal(cx);
+                } else if self.state.right_panel != RightPanel::None {
                     self.close_right_panel(cx);
                 } else if self.state.route == Route::Collection {
                     self.close_collection(cx);
@@ -885,6 +941,644 @@ impl AppleMusicApp {
     /// Open a collection card in the Album / Playlist / Artist detail view.
     pub fn play_collection(&mut self, card: &MediaCard, cx: &mut Context<Self>) {
         self.open_collection(card.clone(), cx);
+    }
+
+    // ---- context menus, queue management, favorites, playlists, autoplay ----
+
+    pub fn open_context_menu(
+        &mut self,
+        target: ContextMenuTarget,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ContextMenuState {
+            position,
+            target,
+            picking_playlist: false,
+        });
+        cx.notify();
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn open_context_playlist_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.picking_playlist = true;
+            cx.notify();
+        }
+    }
+
+    pub fn enqueue_song_next(&mut self, song: &Song, cx: &mut Context<Self>) {
+        let item = QueueItem::from_song(song, &self.storefront);
+        let title = item.title.clone();
+        if let Some(url) = item.artwork_url.clone() {
+            self.ensure_artwork(url, cx);
+        }
+        let receiver = self.runtime.enqueue_next(item);
+        cx.spawn(async move |weak, cx| {
+            let result = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match result {
+                Ok(_) => {
+                    app.state.status_message = Some(format!("Playing \"{title}\" next"));
+                    app.refresh_snapshot(cx);
+                }
+                Err(err) => {
+                    app.state.status_message = Some(format!("Queue error: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn enqueue_song_back(&mut self, song: &Song, cx: &mut Context<Self>) {
+        let item = QueueItem::from_song(song, &self.storefront);
+        let title = item.title.clone();
+        if let Some(url) = item.artwork_url.clone() {
+            self.ensure_artwork(url, cx);
+        }
+        let receiver = self.runtime.enqueue_back(item);
+        cx.spawn(async move |weak, cx| {
+            let result = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match result {
+                Ok(_) => {
+                    app.state.status_message = Some(format!("Added \"{title}\" to queue"));
+                    app.refresh_snapshot(cx);
+                }
+                Err(err) => {
+                    app.state.status_message = Some(format!("Queue error: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetch a collection's tracks and either insert them next (`play_next = true`) or append to queue.
+    pub fn enqueue_collection(&mut self, card: MediaCard, play_next: bool, cx: &mut Context<Self>) {
+        let title = card.title.clone();
+        let storefront = self.storefront.clone();
+        let receiver = self.runtime.collection_tracks(card);
+        cx.spawn(async move |weak, cx| {
+            let result = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let count = tracks.len();
+                    let items: Vec<QueueItem> = tracks
+                        .iter()
+                        .map(|s| QueueItem::from_song(s, &storefront))
+                        .collect();
+                    for item in &items {
+                        if let Some(url) = item.artwork_url.clone() {
+                            app.ensure_artwork(url, cx);
+                        }
+                    }
+                    let op = if play_next {
+                        app.runtime.enqueue_many_next(items)
+                    } else {
+                        app.runtime.enqueue_many_back(items)
+                    };
+                    let verb = if play_next {
+                        format!("Playing \"{title}\" ({count} tracks) next")
+                    } else {
+                        format!("Added \"{title}\" ({count} tracks) to queue")
+                    };
+                    cx.spawn(async move |weak, cx| {
+                        let res = await_task(op).await;
+                        let _ = weak.update(cx, |app, cx| match res {
+                            Ok(()) => {
+                                app.state.status_message = Some(verb);
+                                app.refresh_snapshot(cx);
+                            }
+                            Err(err) => {
+                                app.state.status_message = Some(format!("Queue error: {err}"));
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Ok(_) => {
+                    app.state.status_message = Some(format!("No tracks found for \"{title}\"."));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.state.status_message = Some(format!("Failed to load \"{title}\": {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetch a collection's tracks, shuffle them, and start playback immediately.
+    pub fn shuffle_play_collection(&mut self, card: MediaCard, cx: &mut Context<Self>) {
+        let title = card.title.clone();
+        let receiver = self.runtime.collection_tracks(card);
+        cx.spawn(async move |weak, cx| {
+            let result = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match result {
+                Ok(mut tracks) if !tracks.is_empty() => {
+                    tracks.shuffle(&mut rand::rng());
+                    app.start_queue(&tracks, 0, cx);
+                }
+                Ok(_) => {
+                    app.state.status_message = Some(format!("No tracks found for \"{title}\"."));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.state.status_message = Some(format!("Failed to load \"{title}\": {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_from_queue(&mut self, index: usize, cx: &mut Context<Self>) {
+        let receiver = self.runtime.remove_from_queue(index);
+        cx.spawn(async move |weak, cx| {
+            let result = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| {
+                if let Ok(Some(removed)) = result {
+                    app.state.status_message =
+                        Some(format!("Removed \"{}\" from queue", removed.title));
+                }
+                app.refresh_snapshot(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn move_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let receiver = self.runtime.move_queue_item(from, to);
+        cx.spawn(async move |weak, cx| {
+            let _ = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| app.refresh_snapshot(cx));
+        })
+        .detach();
+    }
+
+    pub fn move_queue_item_to_top(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = self.queue_index.map(|cur| cur + 1).unwrap_or(0);
+        if index > target {
+            self.move_queue_item(index, target, cx);
+        }
+    }
+
+    pub fn clear_up_next(&mut self, cx: &mut Context<Self>) {
+        let receiver = self.runtime.clear_up_next();
+        cx.spawn(async move |weak, cx| {
+            let _ = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| {
+                app.state.status_message = Some("Cleared Up Next queue".to_string());
+                app.refresh_snapshot(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Pick a random album from the user's library and start playing it immediately.
+    pub fn play_random_album(&mut self, cx: &mut Context<Self>) {
+        let albums = self.library.cards(crate::state::LibraryTab::Albums, usize::MAX);
+        if albums.is_empty() {
+            self.state.status_message =
+                Some("No albums in your library yet — sync your library first.".to_string());
+            cx.notify();
+            return;
+        }
+        let candidates: Vec<&MediaCard> = if albums.len() > 1 {
+            albums
+                .iter()
+                .filter(|c| self.last_random_album_id.as_deref() != Some(c.id.as_str()))
+                .collect()
+        } else {
+            albums.iter().collect()
+        };
+        let Some(chosen) = candidates.choose(&mut rand::rng()).copied().cloned() else {
+            return;
+        };
+        self.last_random_album_id = Some(chosen.id.clone());
+        self.state.status_message = Some(format!(
+            "Playing random album: {} \u{2014} {}",
+            chosen.title, chosen.subtitle
+        ));
+        cx.notify();
+        self.quick_play_collection(chosen, cx);
+    }
+
+    pub fn is_favorite(&self, id: &str) -> bool {
+        self.state.favorites.contains(id)
+    }
+
+    pub fn toggle_current_favorite(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.state.now_playing.as_ref() else {
+            return;
+        };
+        let item = now.item.clone();
+        self.toggle_queue_item_favorite(&item, cx);
+    }
+
+    pub fn toggle_song_favorite(&mut self, song: &Song, cx: &mut Context<Self>) {
+        let key = song.playable_id().to_string();
+        let now_fav = !self.state.favorites.contains(&key);
+        if now_fav {
+            self.state.favorites.insert(key.clone());
+        } else {
+            self.state.favorites.remove(&key);
+        }
+        self.save_session();
+        let title = song.attributes.name.clone();
+        self.state.status_message = Some(if now_fav {
+            format!("Favorited \"{title}\"")
+        } else {
+            format!("Removed \"{title}\" from favorites")
+        });
+        cx.notify();
+
+        let api_id = song.id.clone();
+        let is_library = song.is_library();
+        let receiver = self.runtime.set_song_favorite(api_id, is_library, now_fav);
+        cx.spawn(async move |weak, cx| {
+            if let Err(err) = await_task(receiver).await {
+                let _ = weak.update(cx, |app, cx| {
+                    app.state.status_message =
+                        Some(format!("Saved locally; Apple Music rating sync failed: {err}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_queue_item_favorite(&mut self, item: &QueueItem, cx: &mut Context<Self>) {
+        let key = item.track.track_id.clone();
+        let now_fav = !self.state.favorites.contains(&key);
+        if now_fav {
+            self.state.favorites.insert(key.clone());
+        } else {
+            self.state.favorites.remove(&key);
+        }
+        self.save_session();
+        let title = item.title.clone();
+        self.state.status_message = Some(if now_fav {
+            format!("Favorited \"{title}\"")
+        } else {
+            format!("Removed \"{title}\" from favorites")
+        });
+        cx.notify();
+
+        let receiver = self
+            .runtime
+            .set_song_favorite(key, item.track.is_library, now_fav);
+        cx.spawn(async move |weak, cx| {
+            if let Err(err) = await_task(receiver).await {
+                let _ = weak.update(cx, |app, cx| {
+                    app.state.status_message =
+                        Some(format!("Saved locally; Apple Music rating sync failed: {err}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_album_favorite(&mut self, card: &MediaCard, cx: &mut Context<Self>) {
+        let key = card.id.clone();
+        let now_fav = !self.state.favorites.contains(&key);
+        if now_fav {
+            self.state.favorites.insert(key.clone());
+        } else {
+            self.state.favorites.remove(&key);
+        }
+        self.save_session();
+        let title = card.title.clone();
+        self.state.status_message = Some(if now_fav {
+            format!("Favorited album \"{title}\"")
+        } else {
+            format!("Removed album \"{title}\" from favorites")
+        });
+        cx.notify();
+
+        let receiver = self
+            .runtime
+            .set_album_favorite(key, card.is_library, now_fav);
+        cx.spawn(async move |weak, cx| {
+            if let Err(err) = await_task(receiver).await {
+                let _ = weak.update(cx, |app, cx| {
+                    app.state.status_message =
+                        Some(format!("Saved locally; Apple Music rating sync failed: {err}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn add_song_to_library(&mut self, song: &Song, cx: &mut Context<Self>) {
+        let id = song.playable_id().to_string();
+        let title = song.attributes.name.clone();
+        let receiver = self.runtime.add_to_library(vec![id], Vec::new(), Vec::new());
+        cx.spawn(async move |weak, cx| {
+            let res = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.state.status_message = Some(format!("Added \"{title}\" to your library"));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.state.status_message =
+                        Some(format!("Could not add \"{title}\" to library: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_collection_to_library(&mut self, card: &MediaCard, cx: &mut Context<Self>) {
+        let title = card.title.clone();
+        let (albums, playlists) = match card.kind {
+            CardKind::Album => (vec![card.id.clone()], Vec::new()),
+            CardKind::Playlist => (Vec::new(), vec![card.id.clone()]),
+            CardKind::Artist => return,
+        };
+        let receiver = self.runtime.add_to_library(Vec::new(), albums, playlists);
+        cx.spawn(async move |weak, cx| {
+            let res = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.state.status_message = Some(format!("Added \"{title}\" to your library"));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.state.status_message =
+                        Some(format!("Could not add \"{title}\" to library: {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_create_playlist_modal(
+        &mut self,
+        seed_tracks: Vec<PlaylistTrackInput>,
+        seed_label: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_playlist_modal = Some(CreatePlaylistModal {
+            name: String::new(),
+            description: String::new(),
+            active_field: PlaylistModalField::Name,
+            seed_tracks,
+            seed_label,
+            submitting: false,
+        });
+        window.focus(&self.playlist_modal_focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_create_playlist_modal(&mut self, cx: &mut Context<Self>) {
+        if self.create_playlist_modal.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn focus_playlist_modal_field(
+        &mut self,
+        field: PlaylistModalField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(modal) = self.create_playlist_modal.as_mut() {
+            modal.active_field = field;
+        }
+        window.focus(&self.playlist_modal_focus, cx);
+        cx.notify();
+    }
+
+    pub fn handle_playlist_modal_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(modal) = self.create_playlist_modal.as_mut() else {
+            return;
+        };
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close_create_playlist_modal(cx);
+                return;
+            }
+            "tab" => {
+                modal.active_field = match modal.active_field {
+                    PlaylistModalField::Name => PlaylistModalField::Description,
+                    PlaylistModalField::Description => PlaylistModalField::Name,
+                };
+            }
+            "enter" => {
+                self.submit_create_playlist(cx);
+                return;
+            }
+            "backspace" => {
+                let buf = match modal.active_field {
+                    PlaylistModalField::Name => &mut modal.name,
+                    PlaylistModalField::Description => &mut modal.description,
+                };
+                buf.pop();
+            }
+            "v" if ctrl => {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    let buf = match modal.active_field {
+                        PlaylistModalField::Name => &mut modal.name,
+                        PlaylistModalField::Description => &mut modal.description,
+                    };
+                    buf.push_str(text.trim());
+                }
+            }
+            _ => {
+                if !ctrl
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(|c| c.is_control())
+                {
+                    let buf = match modal.active_field {
+                        PlaylistModalField::Name => &mut modal.name,
+                        PlaylistModalField::Description => &mut modal.description,
+                    };
+                    buf.push_str(ch);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn submit_create_playlist(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.create_playlist_modal.as_mut() else {
+            return;
+        };
+        if modal.submitting {
+            return;
+        }
+        let name = modal.name.trim().to_string();
+        if name.is_empty() {
+            self.state.status_message = Some("Enter a playlist name first.".to_string());
+            cx.notify();
+            return;
+        }
+        let description = {
+            let d = modal.description.trim();
+            (!d.is_empty()).then(|| d.to_string())
+        };
+        let tracks = modal.seed_tracks.clone();
+        modal.submitting = true;
+        cx.notify();
+
+        let receiver = self.runtime.create_playlist(name.clone(), description, tracks);
+        cx.spawn(async move |weak, cx| {
+            let res = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match res {
+                Ok(playlist) => {
+                    let pl_name = playlist.attributes.name.clone();
+                    app.library.playlists.insert(0, playlist);
+                    app.create_playlist_modal = None;
+                    app.state.status_message = Some(format!("Created playlist \"{pl_name}\""));
+                    cx.notify();
+                }
+                Err(err) => {
+                    if let Some(m) = app.create_playlist_modal.as_mut() {
+                        m.submitting = false;
+                    }
+                    app.state.status_message =
+                        Some(format!("Failed to create playlist \"{name}\": {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_track_to_playlist(
+        &mut self,
+        playlist_id: String,
+        playlist_name: String,
+        track: PlaylistTrackInput,
+        track_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = self.runtime.add_tracks_to_playlist(playlist_id, vec![track]);
+        cx.spawn(async move |weak, cx| {
+            let res = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.state.status_message =
+                        Some(format!("Added \"{track_name}\" to \"{playlist_name}\""));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.state.status_message =
+                        Some(format!("Could not add to \"{playlist_name}\": {err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.state.autoplay = !self.state.autoplay;
+        self.save_session();
+        self.state.status_message = Some(if self.state.autoplay {
+            "Autoplay enabled \u{2014} similar tracks will play when the queue ends".to_string()
+        } else {
+            "Autoplay disabled".to_string()
+        });
+        cx.notify();
+    }
+
+    /// Populate and start similar tracks when Autoplay is active and the queue ends.
+    fn trigger_autoplay(&mut self, seed: Option<QueueItem>, cx: &mut Context<Self>) {
+        if self.autoplay_in_flight {
+            return;
+        }
+        self.autoplay_in_flight = true;
+
+        let mut exclude: HashSet<String> = self
+            .queue_items
+            .iter()
+            .map(|i| i.track.track_id.clone())
+            .collect();
+        if let Some(ref s) = seed {
+            exclude.insert(s.track.track_id.clone());
+        }
+
+        let seed_artist = seed
+            .as_ref()
+            .map(|s| s.artist.clone())
+            .filter(|a| !a.trim().is_empty());
+
+        if self.runtime.is_authenticated()
+            && let Some(artist) = seed_artist
+        {
+            let receiver = self.runtime.fetch_autoplay_songs(artist.clone(), 15);
+            cx.spawn(async move |weak, cx| {
+                let result = await_task(receiver).await;
+                let _ = weak.update(cx, |app, cx| {
+                    app.autoplay_in_flight = false;
+                    let mut picked: Vec<Song> = result
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|s| !exclude.contains(s.playable_id()))
+                        .collect();
+                    if picked.is_empty() {
+                        picked = app
+                            .library
+                            .songs
+                            .iter()
+                            .filter(|s| !exclude.contains(s.playable_id()))
+                            .cloned()
+                            .collect();
+                    }
+                    if picked.is_empty() {
+                        picked = app.library.songs.clone();
+                    }
+                    if !picked.is_empty() {
+                        picked.shuffle(&mut rand::rng());
+                        picked.truncate(12);
+                        app.state.status_message =
+                            Some(format!("Autoplay: queued {} tracks", picked.len()));
+                        app.start_queue(&picked, 0, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        // Offline / demo fallback: shuffle tracks from local library.
+        self.autoplay_in_flight = false;
+        let mut fallback: Vec<Song> = self
+            .library
+            .songs
+            .iter()
+            .filter(|s| !exclude.contains(s.playable_id()))
+            .cloned()
+            .collect();
+        if fallback.is_empty() {
+            fallback = self.library.songs.clone();
+        }
+        if !fallback.is_empty() {
+            fallback.shuffle(&mut rand::rng());
+            fallback.truncate(12);
+            self.state.status_message =
+                Some(format!("Autoplay: queued {} library tracks", fallback.len()));
+            self.start_queue(&fallback, 0, cx);
+        }
     }
 
     /// Play a single song and queue the rest of the current list behind it.
@@ -1469,11 +2163,15 @@ impl Render for AppleMusicApp {
         self.state.settings_focused = self.token_focus.is_focused(window);
         if !self.state.search_focused
             && !self.state.settings_focused
+            && !self.playlist_modal_focus.is_focused(window)
+            && self.create_playlist_modal.is_none()
             && !self.root_focus.is_focused(window)
         {
             window.focus(&self.root_focus, cx);
         }
         let viewport_w: f32 = window.viewport_size().width.into();
+        let viewport_h: f32 = window.viewport_size().height.into();
+        self.viewport_size = (viewport_w, viewport_h);
         let sidebar_w = if self.state.right_panel == RightPanel::None {
             0.0
         } else {
@@ -1552,7 +2250,8 @@ impl Render for AppleMusicApp {
             },
         );
 
-        div()
+        let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1562,7 +2261,22 @@ impl Render for AppleMusicApp {
             .track_focus(&self.root_focus)
             .on_key_down(on_key)
             .child(top_bar(self, &tokens, cx))
-            .child(workspace)
+            .child(workspace);
+
+        if let Some(menu) = self.context_menu.clone() {
+            root = root.child(render_context_menu(
+                self,
+                &menu,
+                &tokens,
+                self.viewport_size,
+                cx,
+            ));
+        }
+        if let Some(modal) = self.create_playlist_modal.clone() {
+            root = root.child(render_create_playlist_modal(self, &modal, &tokens, cx));
+        }
+
+        root
     }
 }
 

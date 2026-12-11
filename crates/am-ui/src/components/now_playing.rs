@@ -33,6 +33,8 @@ pub struct DockActions {
     pub open_now_playing: Handler,
     pub toggle_lyrics: Handler,
     pub toggle_queue: Handler,
+    pub toggle_favorite: Handler,
+    pub toggle_autoplay: Handler,
     pub seek_preview: FractionChange,
     pub seek: FractionChange,
     pub volume_start: FractionChange,
@@ -263,6 +265,21 @@ fn icon_toggle_button(
 fn utility_block(tokens: &M3Tokens, state: &UiState, actions: &DockActions) -> Div {
     let lyrics_active = state.right_panel == crate::state::RightPanel::Lyrics;
     let queue_active = state.right_panel == crate::state::RightPanel::Queue;
+    let fav_active = state
+        .now_playing
+        .as_ref()
+        .is_some_and(|now| state.favorites.contains(&now.item.track.track_id));
+    let autoplay_active = state.autoplay;
+    let fav_color = if fav_active {
+        tokens.accent()
+    } else {
+        tokens.fg_variant()
+    };
+    let autoplay_color = if autoplay_active {
+        tokens.on_accent_container()
+    } else {
+        tokens.fg_variant()
+    };
     let lyrics_color = if lyrics_active {
         tokens.on_accent_container()
     } else {
@@ -286,6 +303,28 @@ fn utility_block(tokens: &M3Tokens, state: &UiState, actions: &DockActions) -> D
         .items_center()
         .justify_end()
         .gap_2()
+        .child(icon_toggle_button(
+            ("dock-favorite", 0usize),
+            tokens,
+            false,
+            actions.toggle_favorite.clone(),
+            icon(
+                if fav_active {
+                    Icon::HeartFilled
+                } else {
+                    Icon::Heart
+                },
+                15.0,
+                fav_color,
+            ),
+        ))
+        .child(icon_toggle_button(
+            ("dock-autoplay", 0usize),
+            tokens,
+            autoplay_active,
+            actions.toggle_autoplay.clone(),
+            icon(Icon::Infinity, 16.0, autoplay_color),
+        ))
         .child(icon_toggle_button(
             ("dock-lyrics", 0usize),
             tokens,

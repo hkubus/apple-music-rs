@@ -5,11 +5,16 @@ use crate::components::widgets::artwork_view;
 use crate::data::{CardKind, MediaCard};
 use crate::runtime::ArtworkMap;
 use crate::theme::M3Tokens;
-use gpui::{App, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    App, Div, FontWeight, MouseButton, Pixels, Point, SharedString, Stateful, Window, div,
+    prelude::*, px,
+};
 use std::rc::Rc;
 
 /// Callback invoked with the index of the clicked card.
 pub type CardOpen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// Callback invoked when a card is right-clicked (index + cursor position).
+pub type CardContextMenu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
 /// Spacing between grid cards in pixels (`gap_4`).
 const GRID_GAP: f32 = 16.0;
@@ -39,6 +44,7 @@ pub fn media_card(
     width: f32,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     on_play: impl Fn(&mut Window, &mut App) + 'static,
+    on_context_menu: Option<impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static>,
 ) -> Stateful<Div> {
     let art = (width - 24.0).max(96.0);
     let radius = tokens.shape.artwork_corner(art);
@@ -68,7 +74,7 @@ pub fn media_card(
         })
         .child(icon(Icon::Play, 17.0, tokens.on_accent()));
 
-    div()
+    let mut card_el = div()
         .id((prefix, index))
         .group(group_name)
         .flex()
@@ -85,7 +91,16 @@ pub fn media_card(
         .border_color(tokens.outline_variant())
         .cursor_pointer()
         .hover(move |style| style.bg(hover).shadow_lg())
-        .on_click(move |_event, window, cx| on_click(window, cx))
+        .on_click(move |_event, window, cx| on_click(window, cx));
+
+    if let Some(on_ctx) = on_context_menu {
+        card_el = card_el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            on_ctx(event.position, window, cx);
+        });
+    }
+
+    card_el
         .child(
             div()
                 .relative()
@@ -140,6 +155,7 @@ pub fn media_card(
 /// Uses explicit `flex_shrink_0` rows of exact `card_width` tiles so cards
 /// fill 100% of `available_width` cleanly and never squish vertically inside a
 /// scrollable flex column.
+#[allow(clippy::too_many_arguments)]
 pub fn card_grid(
     tokens: &M3Tokens,
     artwork: &ArtworkMap,
@@ -148,6 +164,7 @@ pub fn card_grid(
     available_width: f32,
     on_open: CardOpen,
     on_play: CardOpen,
+    on_context_menu: Option<CardContextMenu>,
 ) -> Div {
     let (cols, card_width) = grid_geometry(available_width);
 
@@ -158,6 +175,11 @@ pub fn card_grid(
             let index = row_idx * cols + col_idx;
             let on_open = on_open.clone();
             let on_play = on_play.clone();
+            let ctx_cb = on_context_menu.clone().map(|cb| {
+                move |pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                    cb(index, pos, window, cx)
+                }
+            });
             row = row.child(media_card(
                 tokens,
                 artwork,
@@ -167,6 +189,7 @@ pub fn card_grid(
                 card_width,
                 move |window, cx| on_open(index, window, cx),
                 move |window, cx| on_play(index, window, cx),
+                ctx_cb,
             ));
         }
         container = container.child(row);
@@ -188,6 +211,7 @@ pub fn grid_geometry(available_width: f32) -> (usize, f32) {
 ///
 /// Only the visible rows are built and have their artwork decoded/uploaded to
 /// the GPU texture atlas, keeping RAM and VRAM flat regardless of library size.
+#[allow(clippy::too_many_arguments)]
 pub fn virtual_card_grid(
     tokens: M3Tokens,
     artwork: ArtworkMap,
@@ -196,6 +220,7 @@ pub fn virtual_card_grid(
     available_width: f32,
     on_open: CardOpen,
     on_play: CardOpen,
+    on_context_menu: Option<CardContextMenu>,
 ) -> gpui::UniformList {
     let (cols, card_width) = grid_geometry(available_width);
     let row_count = cards.len().div_ceil(cols);
@@ -216,6 +241,11 @@ pub fn virtual_card_grid(
                     let index = start + offset;
                     let on_open = on_open.clone();
                     let on_play = on_play.clone();
+                    let ctx_cb = on_context_menu.clone().map(|cb| {
+                        move |pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                            cb(index, pos, window, cx)
+                        }
+                    });
                     row = row.child(media_card(
                         &tokens,
                         &artwork,
@@ -225,6 +255,7 @@ pub fn virtual_card_grid(
                         card_width,
                         move |window, cx| on_open(index, window, cx),
                         move |window, cx| on_play(index, window, cx),
+                        ctx_cb,
                     ));
                 }
                 row

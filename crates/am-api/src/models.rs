@@ -344,6 +344,22 @@ impl PlaylistTrackInput {
     }
 }
 
+/// User rating resource returned by `/v1/me/ratings/{type}/{id}`.
+///
+/// Apple Music encodes favorites as `value = 1` and dislikes as `value = -1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rating {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub resource_type: String,
+    pub attributes: RatingAttributes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingAttributes {
+    pub value: i32,
+}
+
 /// Apple Music error response body shape.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ApiErrorEnvelope {

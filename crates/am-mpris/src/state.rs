@@ -180,7 +180,10 @@ impl MprisState {
                     delta.shuffle = true;
                 }
             }
-            AppEvent::QueueChanged | AppEvent::LibrarySynced | AppEvent::Error(_) => {}
+            AppEvent::QueueChanged
+            | AppEvent::QueueExhausted(_)
+            | AppEvent::LibrarySynced
+            | AppEvent::Error(_) => {}
         }
 
         delta

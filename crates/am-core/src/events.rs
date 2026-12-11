@@ -13,6 +13,8 @@ pub enum AppEvent {
     TrackChanged(Option<QueueItem>),
     /// Queue ordering or contents changed.
     QueueChanged,
+    /// The queue ran out of tracks after a natural track end; carries the last played item.
+    QueueExhausted(Option<QueueItem>),
     /// Output volume changed (`0.0..=1.0`).
     VolumeChanged(f32),
     /// Repeat mode changed.

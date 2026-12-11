@@ -24,6 +24,7 @@ am-playback.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 mimalloc = { version = "0.1", default-features = false }
+rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

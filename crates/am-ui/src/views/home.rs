@@ -1,14 +1,17 @@
 //! Home screen: Jump Back In live Apple Music feed, your playlists, and quick picks.
 
 use crate::app::AppleMusicApp;
-use crate::components::cards::{CardOpen, card_grid};
+use crate::components::cards::{CardContextMenu, CardOpen, card_grid};
+use crate::components::context_menu::{ContextMenuTarget, SongPlaySource};
+use crate::components::icons::{Icon, icon};
 use crate::components::widgets::{
     artwork_view, caption, filled_pill, headline, refresh_icon_button, section_header, track_button,
 };
 use crate::state::LibraryTab;
 use crate::theme::{AlphaExt, M3Tokens};
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px,
+    ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -52,6 +55,19 @@ pub fn render(
                 }
             },
         ));
+        let pl_ctx_proc = cx.processor(
+            |app: &mut AppleMusicApp,
+             (index, pos): (usize, gpui::Point<gpui::Pixels>),
+             _window,
+             cx| {
+                let cards = app.library.cards(LibraryTab::Playlists, usize::MAX);
+                if let Some(card) = cards.get(index).cloned() {
+                    app.open_context_menu(ContextMenuTarget::Collection { card }, pos, cx);
+                }
+            },
+        );
+        let pl_ctx: CardContextMenu =
+            Rc::new(move |index, pos, window, cx| pl_ctx_proc((index, pos), window, cx));
         feed = feed
             .child(section_header(tokens, "Your Playlists", None))
             .child(card_grid(
@@ -62,6 +78,7 @@ pub fn render(
                 app.content_width,
                 open,
                 quick_play,
+                Some(pl_ctx),
             ));
     }
 
@@ -74,8 +91,26 @@ pub fn render(
                     app.play_library_song(index, cx)
                 },
             );
-            list = list
-                .child(track_button(tokens, &app.artwork, row, "home-track", index).on_click(play));
+            let ctx = cx.listener(
+                move |app: &mut AppleMusicApp, event: &MouseDownEvent, _w, cx| {
+                    cx.stop_propagation();
+                    if let Some(song) = app.library.songs.get(index).cloned() {
+                        app.open_context_menu(
+                            ContextMenuTarget::Song {
+                                song,
+                                source: SongPlaySource::LibrarySong(index),
+                            },
+                            event.position,
+                            cx,
+                        );
+                    }
+                },
+            );
+            list = list.child(
+                track_button(tokens, &app.artwork, row, "home-track", index)
+                    .on_click(play)
+                    .on_mouse_down(MouseButton::Right, ctx),
+            );
         }
         feed = feed.child(list);
     }
@@ -116,6 +151,19 @@ fn live_feed(app: &AppleMusicApp, tokens: &M3Tokens, cx: &mut Context<AppleMusic
             .child(refresh_icon_button("home-feed-refresh", tokens).on_click(refresh)),
     );
 
+    let feed_ctx_proc = cx.processor(
+        |app: &mut AppleMusicApp,
+         (index, pos): (usize, gpui::Point<gpui::Pixels>),
+         _window,
+         cx| {
+            if let Some(card) = app.feed.get(index).cloned() {
+                app.open_context_menu(ContextMenuTarget::Collection { card }, pos, cx);
+            }
+        },
+    );
+    let feed_ctx: CardContextMenu =
+        Rc::new(move |index, pos, window, cx| feed_ctx_proc((index, pos), window, cx));
+
     section = if app.feed.is_empty() {
         section.child(caption(
             tokens,
@@ -130,6 +178,7 @@ fn live_feed(app: &AppleMusicApp, tokens: &M3Tokens, cx: &mut Context<AppleMusic
             app.content_width,
             open,
             quick_play,
+            Some(feed_ctx),
         ))
     };
     section
@@ -169,6 +218,11 @@ fn featured_hero(app: &AppleMusicApp, tokens: &M3Tokens, cx: &mut Context<AppleM
             } else {
                 app.play_library_song(0, cx);
             }
+        },
+    );
+    let on_random = cx.listener(
+        |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+            app.play_random_album(cx);
         },
     );
     let open_card = featured.clone();
@@ -238,7 +292,26 @@ fn featured_hero(app: &AppleMusicApp, tokens: &M3Tokens, cx: &mut Context<AppleM
                         .items_center()
                         .gap_3()
                         .pt_2()
-                        .child(filled_pill("home-play", tokens, "\u{25B6}  Play").on_click(on_play)),
+                        .child(filled_pill("home-play", tokens, "\u{25B6}  Play").on_click(on_play))
+                        .child(
+                            div()
+                                .id("home-random-album")
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_4()
+                                .py_2()
+                                .rounded(px(tokens.shape.full))
+                                .bg(tokens.accent_container())
+                                .text_color(tokens.on_accent_container())
+                                .text_size(px(tokens.type_scale.label_large))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .hover(|style| style.opacity(0.88))
+                                .on_click(on_random)
+                                .child(icon(Icon::Dices, 15.0, tokens.on_accent_container()))
+                                .child("Random Album"),
+                        ),
                 ),
         )
         .child(

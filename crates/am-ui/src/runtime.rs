@@ -731,6 +731,214 @@ impl AppRuntime {
         })
     }
 
+    pub fn enqueue_next(&self, item: am_core::QueueItem) -> oneshot::Receiver<Result<u64, String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .enqueue_next(item)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn enqueue_many_next(
+        &self,
+        items: Vec<am_core::QueueItem>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .enqueue_many_next(items)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn enqueue_back(&self, item: am_core::QueueItem) -> oneshot::Receiver<Result<u64, String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .enqueue_back(item)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn enqueue_many_back(
+        &self,
+        items: Vec<am_core::QueueItem>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .enqueue_many_back(items)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn remove_from_queue(
+        &self,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<am_core::QueueItem>, String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .remove_from_queue(index)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn move_queue_item(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> oneshot::Receiver<Result<bool, String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .move_queue_item(from, to)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn clear_up_next(&self) -> oneshot::Receiver<Result<(), String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .clear_up_next()
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    // ---- library mutations & autoplay -----------------------------------
+
+    /// Favorite (`favorite = true`) or unfavorite (`favorite = false`) a song via Apple Music ratings.
+    pub fn set_song_favorite(
+        &self,
+        song_id: String,
+        is_library: bool,
+        favorite: bool,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let client = self.client();
+        self.dispatch(async move {
+            let Some(client) = client else {
+                return Ok(());
+            };
+            let res = if favorite {
+                client.set_song_rating(&song_id, is_library, 1).await
+            } else {
+                client.delete_song_rating(&song_id, is_library).await
+            };
+            res.map_err(|err| err.to_string())
+        })
+    }
+
+    /// Favorite or unfavorite an album via Apple Music ratings.
+    pub fn set_album_favorite(
+        &self,
+        album_id: String,
+        is_library: bool,
+        favorite: bool,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let client = self.client();
+        self.dispatch(async move {
+            let Some(client) = client else {
+                return Ok(());
+            };
+            let res = if favorite {
+                client.set_album_rating(&album_id, is_library, 1).await
+            } else {
+                client.delete_album_rating(&album_id, is_library).await
+            };
+            res.map_err(|err| err.to_string())
+        })
+    }
+
+    /// Add catalog songs, albums, or playlists to the user's Apple Music library.
+    pub fn add_to_library(
+        &self,
+        song_ids: Vec<String>,
+        album_ids: Vec<String>,
+        playlist_ids: Vec<String>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let client = self.client();
+        self.dispatch(async move {
+            let client = client.ok_or_else(|| {
+                "not authenticated — save your Music-User-Token in Settings".to_string()
+            })?;
+            client
+                .add_to_library(&song_ids, &album_ids, &playlist_ids)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    /// Create a new library playlist and upsert it into the local SQLite cache.
+    pub fn create_playlist(
+        &self,
+        name: String,
+        description: Option<String>,
+        tracks: Vec<am_api::PlaylistTrackInput>,
+    ) -> oneshot::Receiver<Result<am_api::Playlist, String>> {
+        let client = self.client();
+        let cache = Arc::clone(&self.cache);
+        self.dispatch(async move {
+            let client = client.ok_or_else(|| {
+                "not authenticated — save your Music-User-Token in Settings".to_string()
+            })?;
+            let playlist = client
+                .create_playlist(&name, description.as_deref(), &tracks)
+                .await
+                .map_err(|err| err.to_string())?;
+            {
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(cache) = guard.as_mut() {
+                    let _ = cache.upsert_playlists(std::slice::from_ref(&playlist));
+                }
+            }
+            Ok(playlist)
+        })
+    }
+
+    /// Append one or more tracks to an existing library playlist.
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_id: String,
+        tracks: Vec<am_api::PlaylistTrackInput>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let client = self.client();
+        self.dispatch(async move {
+            let client = client.ok_or_else(|| {
+                "not authenticated — save your Music-User-Token in Settings".to_string()
+            })?;
+            client
+                .add_tracks_to_playlist(&playlist_id, &tracks)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    /// Fetch similar songs from Apple Music for Autoplay based on the last played artist.
+    pub fn fetch_autoplay_songs(
+        &self,
+        seed_artist: String,
+        limit: u32,
+    ) -> oneshot::Receiver<Result<Vec<am_api::Song>, String>> {
+        let client = self.client();
+        let storefront = self.storefront();
+        self.dispatch(async move {
+            let client = client.ok_or_else(|| "not authenticated".to_string())?;
+            client
+                .get_autoplay_songs(&storefront, &seed_artist, limit)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
     // ---- live Apple Music data ------------------------------------------
 
     /// Search the Apple Music catalog (`/v1/catalog/{storefront}/search`).

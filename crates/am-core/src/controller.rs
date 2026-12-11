@@ -237,11 +237,73 @@ impl PlaybackController {
         Ok(id)
     }
 
+    /// Insert `items` right after the active track in order ("Play Next").
+    pub async fn enqueue_many_next(&self, items: Vec<QueueItem>) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut queue = self.inner.queue.lock().await;
+            for item in items.into_iter().rev() {
+                queue.enqueue_next(item);
+            }
+        }
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        Ok(())
+    }
+
     /// Append `item` to the end of the queue ("Play Later").
     pub async fn enqueue_back(&self, item: QueueItem) -> Result<u64> {
         let id = self.inner.queue.lock().await.enqueue_back(item);
         self.inner.bus.publish(AppEvent::QueueChanged);
         Ok(id)
+    }
+
+    /// Append `items` to the end of the queue in order ("Add to Queue").
+    pub async fn enqueue_many_back(&self, items: Vec<QueueItem>) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut queue = self.inner.queue.lock().await;
+            for item in items {
+                queue.enqueue_back(item);
+            }
+        }
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        Ok(())
+    }
+
+    /// Remove the queue entry at `index`.
+    pub async fn remove_from_queue(&self, index: usize) -> Result<Option<QueueItem>> {
+        let removed = self.inner.queue.lock().await.remove(index);
+        if removed.is_some() {
+            self.inner.bus.publish(AppEvent::QueueChanged);
+        }
+        Ok(removed)
+    }
+
+    /// Move a queue entry from `from` to `to`, keeping the active track intact.
+    pub async fn move_queue_item(&self, from: usize, to: usize) -> Result<bool> {
+        let moved = self.inner.queue.lock().await.move_item(from, to);
+        if moved {
+            self.inner.bus.publish(AppEvent::QueueChanged);
+        }
+        Ok(moved)
+    }
+
+    /// Remove all tracks scheduled after the currently playing track.
+    pub async fn clear_up_next(&self) -> Result<()> {
+        self.inner.queue.lock().await.clear_up_next();
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        Ok(())
+    }
+
+    /// Clear the entire playback queue.
+    pub async fn clear_queue(&self) -> Result<()> {
+        self.inner.queue.lock().await.clear();
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        Ok(())
     }
 
     /// Capture the current transport, queue, and volume state.
@@ -390,7 +452,15 @@ impl Inner {
             return;
         }
 
-        let next = { self.queue.lock().await.next().cloned() };
+        let (last_played, next) = {
+            let mut queue = self.queue.lock().await;
+            let last = queue.current().cloned();
+            let next = queue.next().cloned();
+            (last, next)
+        };
+        if next.is_none() {
+            self.bus.publish(AppEvent::QueueExhausted(last_played));
+        }
         if let Err(err) = self.switch_to(next).await {
             warn!(error = %err, "failed to advance to the next queued track");
         }

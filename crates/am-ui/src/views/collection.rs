@@ -1,13 +1,16 @@
 //! Album, playlist, and artist detail screen with live-fetched tracklists.
 
 use crate::app::AppleMusicApp;
+use crate::components::context_menu::{ContextMenuTarget, SongPlaySource};
+use crate::components::icons::{Icon, icon};
 use crate::components::widgets::{
     artwork_view, caption, chip, empty_state, filled_pill, outlined_pill, tonal_pill, track_button,
 };
 use crate::data::{CardKind, TrackRow};
 use crate::theme::{AlphaExt, M3Tokens};
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px,
+    ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 
 /// Render the active Album / Playlist / Artist detail screen.
@@ -69,6 +72,25 @@ pub fn render(
     let shuffle_all = cx.listener(
         |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
             app.play_active_collection(0, true, cx);
+        },
+    );
+    let card_for_queue = card.clone();
+    let add_to_queue = cx.listener(
+        move |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+            app.enqueue_collection(card_for_queue.clone(), false, cx);
+        },
+    );
+    let is_fav = app.is_favorite(&card.id);
+    let card_for_fav = card.clone();
+    let toggle_fav = cx.listener(
+        move |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+            app.toggle_album_favorite(&card_for_fav, cx);
+        },
+    );
+    let card_for_lib = card.clone();
+    let add_to_lib = cx.listener(
+        move |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+            app.add_collection_to_library(&card_for_lib, cx);
         },
     );
 
@@ -137,18 +159,69 @@ pub fn render(
                         .child(card.subtitle.clone()),
                 )
                 .child(caption(tokens, meta))
-                .child(
-                    div()
+                .child({
+                    let mut action_row = div()
                         .flex()
                         .items_center()
+                        .flex_wrap()
                         .gap_3()
                         .pt_1()
-                        .child(filled_pill("collection-play", tokens, "\u{25B6}  Play").on_click(play_all))
+                        .child(
+                            filled_pill("collection-play", tokens, "\u{25B6}  Play")
+                                .on_click(play_all),
+                        )
                         .child(
                             tonal_pill("collection-shuffle", tokens, "\u{21C4}  Shuffle")
                                 .on_click(shuffle_all),
-                        ),
-                ),
+                        )
+                        .child(
+                            outlined_pill("collection-queue", tokens, "+ Queue")
+                                .on_click(add_to_queue),
+                        );
+
+                    if card.kind == CardKind::Album {
+                        action_row = action_row.child(
+                            div()
+                                .id("collection-fav")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(38.0))
+                                .rounded(px(19.0))
+                                .border_1()
+                                .border_color(if is_fav {
+                                    tokens.accent()
+                                } else {
+                                    tokens.outline()
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.85))
+                                .on_click(toggle_fav)
+                                .child(icon(
+                                    if is_fav {
+                                        Icon::HeartFilled
+                                    } else {
+                                        Icon::Heart
+                                    },
+                                    16.0,
+                                    if is_fav {
+                                        tokens.accent()
+                                    } else {
+                                        tokens.fg()
+                                    },
+                                )),
+                        );
+                    }
+                    if !card.is_library
+                        && matches!(card.kind, CardKind::Album | CardKind::Playlist)
+                    {
+                        action_row = action_row.child(
+                            outlined_pill("collection-add-lib", tokens, "+ Library")
+                                .on_click(add_to_lib),
+                        );
+                    }
+                    action_row
+                }),
         );
 
     let body: Div = if collection.loading {
@@ -179,6 +252,20 @@ pub fn render(
                     app.play_active_collection(index, false, cx);
                 },
             );
+            let song_for_ctx = song.clone();
+            let ctx = cx.listener(
+                move |app: &mut AppleMusicApp, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.open_context_menu(
+                        ContextMenuTarget::Song {
+                            song: song_for_ctx.clone(),
+                            source: SongPlaySource::CollectionTrack(index),
+                        },
+                        event.position,
+                        cx,
+                    );
+                },
+            );
             list = list.child(
                 div()
                     .flex()
@@ -197,7 +284,8 @@ pub fn render(
                     .child(
                         div().flex_1().min_w_0().child(
                             track_button(tokens, &app.artwork, &row, "collection-track", index)
-                                .on_click(play),
+                                .on_click(play)
+                                .on_mouse_down(MouseButton::Right, ctx),
                         ),
                     ),
             );

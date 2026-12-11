@@ -316,6 +316,125 @@ impl AppleMusicClient {
         self.send_empty(Method::POST, &path, &[], Some(&body)).await
     }
 
+    /// Add catalog songs, albums, or playlists to the user's library
+    /// (`POST /v1/me/library?ids[songs]=...&ids[albums]=...&ids[playlists]=...`).
+    pub async fn add_to_library(
+        &self,
+        song_ids: &[String],
+        album_ids: &[String],
+        playlist_ids: &[String],
+    ) -> Result<()> {
+        let mut query = Vec::new();
+        if !song_ids.is_empty() {
+            query.push(("ids[songs]".to_string(), song_ids.join(",")));
+        }
+        if !album_ids.is_empty() {
+            query.push(("ids[albums]".to_string(), album_ids.join(",")));
+        }
+        if !playlist_ids.is_empty() {
+            query.push(("ids[playlists]".to_string(), playlist_ids.join(",")));
+        }
+        if query.is_empty() {
+            return Ok(());
+        }
+        self.send_empty::<()>(Method::POST, "/v1/me/library", &query, None)
+            .await
+    }
+
+    /// Set a user rating (`1` = favorite, `-1` = dislike) on a catalog or library song
+    /// (`PUT /v1/me/ratings/{songs|library-songs}/{id}`).
+    pub async fn set_song_rating(&self, song_id: &str, is_library: bool, value: i32) -> Result<()> {
+        let kind = if is_library { "library-songs" } else { "songs" };
+        self.put_rating(kind, song_id, value).await
+    }
+
+    /// Clear the user rating on a catalog or library song
+    /// (`DELETE /v1/me/ratings/{songs|library-songs}/{id}`).
+    pub async fn delete_song_rating(&self, song_id: &str, is_library: bool) -> Result<()> {
+        let kind = if is_library { "library-songs" } else { "songs" };
+        let path = format!("/v1/me/ratings/{kind}/{song_id}");
+        self.send_empty::<()>(Method::DELETE, &path, &[], None).await
+    }
+
+    /// Set a user rating (`1` = favorite, `-1` = dislike) on a catalog or library album
+    /// (`PUT /v1/me/ratings/{albums|library-albums}/{id}`).
+    pub async fn set_album_rating(
+        &self,
+        album_id: &str,
+        is_library: bool,
+        value: i32,
+    ) -> Result<()> {
+        let kind = if is_library {
+            "library-albums"
+        } else {
+            "albums"
+        };
+        self.put_rating(kind, album_id, value).await
+    }
+
+    /// Clear the user rating on a catalog or library album
+    /// (`DELETE /v1/me/ratings/{albums|library-albums}/{id}`).
+    pub async fn delete_album_rating(&self, album_id: &str, is_library: bool) -> Result<()> {
+        let kind = if is_library {
+            "library-albums"
+        } else {
+            "albums"
+        };
+        let path = format!("/v1/me/ratings/{kind}/{album_id}");
+        self.send_empty::<()>(Method::DELETE, &path, &[], None).await
+    }
+
+    async fn put_rating(&self, kind: &str, id: &str, value: i32) -> Result<()> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(rename = "type")]
+            resource_type: &'a str,
+            attributes: Attrs,
+        }
+        #[derive(Serialize)]
+        struct Attrs {
+            value: i32,
+        }
+        let path = format!("/v1/me/ratings/{kind}/{id}");
+        let body = Body {
+            resource_type: "rating",
+            attributes: Attrs { value },
+        };
+        self.send_empty(Method::PUT, &path, &[], Some(&body)).await
+    }
+
+    /// Fetch similar/related catalog songs for Autoplay seeded by an artist name
+    /// (and optionally an artist catalog ID).
+    pub async fn get_autoplay_songs(
+        &self,
+        storefront: &str,
+        seed_artist: &str,
+        limit: u32,
+    ) -> Result<Vec<Song>> {
+        let results = self
+            .search_catalog(
+                storefront,
+                seed_artist,
+                &[SearchType::Songs, SearchType::Artists],
+                Some(limit),
+                None,
+            )
+            .await?;
+
+        let mut songs = Vec::new();
+        if let Some(artist) = results.artists.as_ref().and_then(|a| a.data.first())
+            && let Ok(top) = self
+                .get_catalog_artist_top_songs(storefront, &artist.id, Some(limit))
+                .await
+        {
+            songs.extend(top.data);
+        }
+        if let Some(found) = results.songs {
+            songs.extend(found.data);
+        }
+        Ok(songs)
+    }
+
     /// Fetch and parse synced TTML lyrics for a catalog song
     /// (`GET /v1/catalog/{storefront}/songs/{song_id}/lyrics`).
     ///

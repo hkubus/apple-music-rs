@@ -7,6 +7,7 @@ use crate::theme::Rgb8;
 use am_api::SyncedLyrics;
 use am_core::{PlaybackStatus, QueueItem, RepeatMode};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Top-level destinations plus drill-down detail routes.
@@ -156,6 +157,10 @@ pub struct UiState {
     pub buffered_ms: u64,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    /// When enabled, automatically queues similar/library tracks when the queue runs out.
+    pub autoplay: bool,
+    /// Locally tracked favorite track & album IDs (synced with Apple Music ratings API).
+    pub favorites: HashSet<String>,
     pub now_playing: Option<NowPlaying>,
     /// Up Next list, excluding the active track.
     pub up_next: Vec<QueueItem>,
@@ -188,6 +193,8 @@ impl UiState {
             buffered_ms: 0,
             shuffle: false,
             repeat: RepeatMode::Off,
+            autoplay: false,
+            favorites: HashSet::new(),
             now_playing: None,
             up_next: Vec::new(),
             lyrics: None,
@@ -461,6 +468,8 @@ pub struct SessionState {
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    pub autoplay: bool,
+    pub favorites: Vec<String>,
     pub dark_mode: bool,
     pub library_tab: LibraryTab,
     pub right_panel: RightPanel,
@@ -476,6 +485,8 @@ impl Default for SessionState {
             volume: 0.8,
             shuffle: false,
             repeat: RepeatMode::Off,
+            autoplay: false,
+            favorites: Vec::new(),
             dark_mode: true,
             library_tab: LibraryTab::Albums,
             right_panel: RightPanel::None,
@@ -834,6 +845,8 @@ mod tests {
             volume: 0.42,
             shuffle: true,
             repeat: RepeatMode::All,
+            autoplay: true,
+            favorites: vec!["123".into()],
             dark_mode: false,
             library_tab: LibraryTab::Songs,
             right_panel: RightPanel::Lyrics,

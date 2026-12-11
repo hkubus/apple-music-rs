@@ -2,12 +2,13 @@
 //! driven by the top-bar search field.
 
 use crate::app::AppleMusicApp;
-use crate::components::cards::{CardOpen, card_grid};
+use crate::components::cards::{CardContextMenu, CardOpen, card_grid};
+use crate::components::context_menu::{ContextMenuTarget, SongPlaySource};
 use crate::components::widgets::{
     caption, chip, empty_state, headline, section_header, track_button,
 };
 use crate::theme::M3Tokens;
-use gpui::{ClickEvent, Context, Div, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px};
 use std::rc::Rc;
 
 pub fn render(
@@ -54,8 +55,25 @@ pub fn render(
                         app.play_search_song(index, cx)
                     },
                 );
+                let ctx = cx.listener(
+                    move |app: &mut AppleMusicApp, event: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        if let Some(song) = app.results.songs.get(index).cloned() {
+                            app.open_context_menu(
+                                ContextMenuTarget::Song {
+                                    song,
+                                    source: SongPlaySource::SearchSong(index),
+                                },
+                                event.position,
+                                cx,
+                            );
+                        }
+                    },
+                );
                 list = list.child(
-                    track_button(tokens, &app.artwork, row, "search-track", index).on_click(play),
+                    track_button(tokens, &app.artwork, row, "search-track", index)
+                        .on_click(play)
+                        .on_mouse_down(MouseButton::Right, ctx),
                 );
             }
             body = body.child(list);
@@ -79,6 +97,19 @@ pub fn render(
                     }
                 },
             ));
+            let search_ctx_proc = cx.processor(
+                |app: &mut AppleMusicApp,
+                 (index, pos): (usize, gpui::Point<gpui::Pixels>),
+                 _window,
+                 cx| {
+                    let cards = app.results.cards(usize::MAX);
+                    if let Some(card) = cards.get(index).cloned() {
+                        app.open_context_menu(ContextMenuTarget::Collection { card }, pos, cx);
+                    }
+                },
+            );
+            let search_ctx: CardContextMenu =
+                Rc::new(move |index, pos, window, cx| search_ctx_proc((index, pos), window, cx));
             body = body.child(section_header(
                 tokens,
                 "Albums, playlists, and artists",
@@ -92,6 +123,7 @@ pub fn render(
                 app.content_width,
                 open,
                 quick_play,
+                Some(search_ctx),
             ));
         }
     }

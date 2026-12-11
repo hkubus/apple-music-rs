@@ -2,11 +2,13 @@
 //! over the local SQLite cache.
 
 use crate::app::AppleMusicApp;
-use crate::components::cards::{CardOpen, virtual_card_grid};
+use crate::components::cards::{CardContextMenu, CardOpen, virtual_card_grid};
+use crate::components::context_menu::{ContextMenuTarget, SongPlaySource};
+use crate::components::icons::{Icon, icon};
 use crate::components::widgets::{empty_state, refresh_icon_button, track_button};
 use crate::state::LibraryTab;
 use crate::theme::{AlphaExt, M3Tokens};
-use gpui::{ClickEvent, Context, FontWeight, div, prelude::*, px, uniform_list};
+use gpui::{ClickEvent, Context, FontWeight, MouseButton, div, prelude::*, px, uniform_list};
 use std::rc::Rc;
 
 pub fn render(
@@ -113,6 +115,59 @@ pub fn render(
         segmented_group = segmented_group.child(btn);
     }
 
+    let random_album = cx.listener(
+        |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| app.play_random_album(cx),
+    );
+    let new_playlist = cx.listener(|app: &mut AppleMusicApp, _event: &ClickEvent, window, cx| {
+        app.open_create_playlist_modal(Vec::new(), None, window, cx);
+    });
+
+    let mut actions = div().flex().items_center().gap_2();
+
+    if tab == LibraryTab::Playlists {
+        actions = actions.child(
+            div()
+                .id("library-new-playlist")
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(36.0))
+                .px_3p5()
+                .rounded(px(tokens.shape.full))
+                .bg(tokens.accent())
+                .text_color(tokens.on_accent())
+                .text_size(px(tokens.type_scale.label_large))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
+                .on_click(new_playlist)
+                .child(icon(Icon::Plus, 15.0, tokens.on_accent()))
+                .child("New Playlist"),
+        );
+    }
+
+    actions = actions
+        .child(
+            div()
+                .id("library-random-album")
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(36.0))
+                .px_3p5()
+                .rounded(px(tokens.shape.full))
+                .bg(tokens.accent_container())
+                .text_color(tokens.on_accent_container())
+                .text_size(px(tokens.type_scale.label_large))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
+                .on_click(random_album)
+                .child(icon(Icon::Dices, 15.0, tokens.on_accent_container()))
+                .child("Random Album"),
+        )
+        .child(refresh_icon_button("library-sync", tokens).on_click(sync));
+
     let toolbar = div()
         .flex()
         .items_center()
@@ -120,7 +175,7 @@ pub fn render(
         .flex_shrink_0()
         .gap_4()
         .child(segmented_group)
-        .child(refresh_icon_button("library-sync", tokens).on_click(sync));
+        .child(actions);
 
     let body = match tab {
         LibraryTab::Songs => songs_body(app, tokens, cx).into_any_element(),
@@ -150,6 +205,20 @@ pub fn render(
                         }
                     },
                 ));
+                let ctx_proc = cx.processor(
+                    move |app: &mut AppleMusicApp,
+                          (index, pos): (usize, gpui::Point<gpui::Pixels>),
+                          _window,
+                          cx| {
+                        let cards = app.library.cards(tab, usize::MAX);
+                        if let Some(card) = cards.get(index).cloned() {
+                            app.open_context_menu(ContextMenuTarget::Collection { card }, pos, cx);
+                        }
+                    },
+                );
+                let ctx_cb: CardContextMenu = Rc::new(move |index, pos, window, cx| {
+                    ctx_proc((index, pos), window, cx);
+                });
                 virtual_card_grid(
                     *tokens,
                     app.artwork.clone(),
@@ -158,6 +227,7 @@ pub fn render(
                     app.content_width,
                     open,
                     quick_play,
+                    Some(ctx_cb),
                 )
                 .flex_1()
                 .min_h_0()
@@ -201,6 +271,26 @@ fn songs_body(
             app.play_library_song(index, cx);
         },
     ));
+    let song_ctx: Rc<dyn Fn(usize, gpui::Point<gpui::Pixels>, &mut gpui::Window, &mut gpui::App)> = {
+        let proc = cx.processor(
+            |app: &mut AppleMusicApp,
+             (index, pos): (usize, gpui::Point<gpui::Pixels>),
+             _window,
+             cx| {
+                if let Some(song) = app.library.songs.get(index).cloned() {
+                    app.open_context_menu(
+                        ContextMenuTarget::Song {
+                            song,
+                            source: SongPlaySource::LibrarySong(index),
+                        },
+                        pos,
+                        cx,
+                    );
+                }
+            },
+        );
+        Rc::new(move |index, pos, window, cx| proc((index, pos), window, cx))
+    };
     let tokens = *tokens;
     let artwork = app.artwork.clone();
     let count = rows.len();
@@ -210,9 +300,14 @@ fn songs_body(
             .map(|index| {
                 let row = &rows[index];
                 let play = play_song.clone();
+                let ctx = song_ctx.clone();
                 div().pb_1().w_full().child(
                     track_button(&tokens, &artwork, row, "library-track", index)
-                        .on_click(move |_event, window, cx| play(index, window, cx)),
+                        .on_click(move |_event, window, cx| play(index, window, cx))
+                        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                            cx.stop_propagation();
+                            ctx(index, event.position, window, cx);
+                        }),
                 )
             })
             .collect()

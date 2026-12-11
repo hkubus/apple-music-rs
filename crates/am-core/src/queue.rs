@@ -216,6 +216,18 @@ impl QueueManager {
         self.shuffle = false;
     }
 
+    /// Remove every queued track after the currently active track.
+    pub fn clear_up_next(&mut self) {
+        if let Some(cur) = self.current_index {
+            let keep = (cur + 1).min(self.items.len());
+            let removed_ids: std::collections::HashSet<u64> =
+                self.items.drain(keep..).map(|i| i.queue_id).collect();
+            if let Some(ref mut orig) = self.original_order {
+                orig.retain(|id| !removed_ids.contains(id));
+            }
+        }
+    }
+
     /// Jump directly to `index` in the queue, recording the previous track in history.
     pub fn jump_to(&mut self, index: usize) -> Option<&QueueItem> {
         if index >= self.items.len() {

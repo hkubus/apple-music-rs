@@ -23,6 +23,14 @@ pub enum Icon {
     Shuffle,
     Repeat,
     RepeatOne,
+    Heart,
+    HeartFilled,
+    Plus,
+    Ellipsis,
+    Infinity,
+    Dices,
+    Trash,
+    ListPlus,
 }
 
 impl Icon {
@@ -45,6 +53,14 @@ impl Icon {
             Self::Shuffle => "icons/shuffle.svg",
             Self::Repeat => "icons/repeat.svg",
             Self::RepeatOne => "icons/repeat-1.svg",
+            Self::Heart => "icons/heart.svg",
+            Self::HeartFilled => "icons/heart-filled.svg",
+            Self::Plus => "icons/plus.svg",
+            Self::Ellipsis => "icons/ellipsis.svg",
+            Self::Infinity => "icons/infinity.svg",
+            Self::Dices => "icons/dices.svg",
+            Self::Trash => "icons/trash-2.svg",
+            Self::ListPlus => "icons/list-plus.svg",
         }
     }
 }
@@ -79,6 +95,14 @@ impl AssetSource for EmbeddedAssets {
             "icons/shuffle.svg" => Some(include_bytes!("../../assets/icons/shuffle.svg")),
             "icons/repeat.svg" => Some(include_bytes!("../../assets/icons/repeat.svg")),
             "icons/repeat-1.svg" => Some(include_bytes!("../../assets/icons/repeat-1.svg")),
+            "icons/heart.svg" => Some(include_bytes!("../../assets/icons/heart.svg")),
+            "icons/heart-filled.svg" => Some(include_bytes!("../../assets/icons/heart-filled.svg")),
+            "icons/plus.svg" => Some(include_bytes!("../../assets/icons/plus.svg")),
+            "icons/ellipsis.svg" => Some(include_bytes!("../../assets/icons/ellipsis.svg")),
+            "icons/infinity.svg" => Some(include_bytes!("../../assets/icons/infinity.svg")),
+            "icons/dices.svg" => Some(include_bytes!("../../assets/icons/dices.svg")),
+            "icons/trash-2.svg" => Some(include_bytes!("../../assets/icons/trash-2.svg")),
+            "icons/list-plus.svg" => Some(include_bytes!("../../assets/icons/list-plus.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -104,6 +128,14 @@ impl AssetSource for EmbeddedAssets {
                 "icons/shuffle.svg".into(),
                 "icons/repeat.svg".into(),
                 "icons/repeat-1.svg".into(),
+                "icons/heart.svg".into(),
+                "icons/heart-filled.svg".into(),
+                "icons/plus.svg".into(),
+                "icons/ellipsis.svg".into(),
+                "icons/infinity.svg".into(),
+                "icons/dices.svg".into(),
+                "icons/trash-2.svg".into(),
+                "icons/list-plus.svg".into(),
             ])
         } else {
             Ok(Vec::new())

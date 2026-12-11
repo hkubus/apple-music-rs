@@ -16,7 +16,7 @@ pub use error::{ApiError, Result};
 pub use models::{
     Album, AlbumAttributes, Artist, ArtistAttributes, Artwork, EditorialNotes, LyricsAttributes,
     LyricsResource, MediaItem, PlayParams, Playlist, PlaylistAttributes, PlaylistTrackInput,
-    ResourceList, SearchResponse, SearchResults, SearchType, Song, SongAttributes, Storefront,
-    StorefrontAttributes,
+    Rating, RatingAttributes, ResourceList, SearchResponse, SearchResults, SearchType, Song,
+    SongAttributes, Storefront, StorefrontAttributes,
 };
 pub use ttml::{LyricLine, SyncedLyrics, parse_ttml, parse_ttml_timestamp};
