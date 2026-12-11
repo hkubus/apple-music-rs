@@ -1,0 +1,12 @@
+[package]
+name = "am-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pluggable PlaybackBackend trait, TrackRef, and PlaybackEvent types for apple-music-rs"
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

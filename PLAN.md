@@ -95,7 +95,7 @@ apple-music-rs/
 - Optional extras: Discord RPC, Last.fm / ListenBrainz scrobbling, keyboard shortcuts, system tray.
 - Package for Arch (`PKGBUILD`) / Debian (`.deb`) and add `.desktop` entry.
 
-## 5. Open Decisions Before Starting
-1. **Front-end:** Start with a `ratatui` TUI, go straight to a native GUI (`gtk4-rs` or `iced`), or TUI first then GUI?
-2. **MusicKit helper:** Use the system's installed Chromium/Chrome binary (zero extra bundle size) or embed CEF?
-3. **Auth flow:** Personal-use token config first, or full Apple Developer JWT + OAuth sign-in flow from day one?
+## 5. Architecture Decisions
+1. **Front-end:** Native Linux GUI in **`gpui`** (official standalone crate, GPU-accelerated) styled with **Material 3 Expressive** (dynamic tonal palettes from album artwork, spring-animated expressive shapes/controls, wavy seekbar, album art grids, synced lyrics). `am-core` and `am-playback` remain completely decoupled from the UI layer. Phase 1 ships a minimal `am` CLI smoke test first.
+2. **MusicKit helper:** Use the system's installed Chromium/Chrome binary (zero extra bundle size).
+3. **Auth flow:** Personal-use token config first (restricted-permission config file with extensible `TokenStore` / `AuthProvider` traits for Linux Secret Service and full Apple Developer JWT + OAuth sign-in later).

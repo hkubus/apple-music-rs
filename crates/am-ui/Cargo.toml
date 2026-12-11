@@ -1,0 +1,39 @@
+[package]
+name = "am-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI smoke test and Material 3 Expressive gpui GUI front-end for apple-music-rs"
+
+[[bin]]
+name = "am"
+path = "src/main.rs"
+
+[lib]
+name = "am_ui"
+path = "src/lib.rs"
+
+[dependencies]
+am-api.workspace = true
+am-backend-cdm.workspace = true
+am-backend-mock.workspace = true
+am-backend-native.workspace = true
+am-core.workspace = true
+am-mpris.workspace = true
+am-playback.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+mimalloc = { version = "0.1", default-features = false }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# gpui 0.3.0 on crates.io cannot be built on stable Rust: its `gpui-macros`
+# dependency calls the unstable `str::trim_prefix`. The GPUI Community Edition
+# fork tracks the same API (`gpui-ce` exports the `gpui` crate) and has
+# `rust-version = "1.95"`, so it builds on stable.
+gpui = { package = "gpui-ce", version = "0.3.0" }
+gpui_platform = { package = "gpui_ce_platform", version = "0.3.0" }

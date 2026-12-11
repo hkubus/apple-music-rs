@@ -1,0 +1,12 @@
+[package]
+name = "am-backend-mock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reference/test PlaybackBackend implementation for apple-music-rs"
+
+[dependencies]
+am-playback.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true

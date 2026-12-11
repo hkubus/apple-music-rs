@@ -1,0 +1,26 @@
+[package]
+name = "am-backend-cdm"
+description = "Widevine CDM bridge for apple-music-rs: native playback without a browser process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+am-backend-native = { workspace = true }
+am-playback = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+libloading = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+
+[features]
+default = []

@@ -1,0 +1,20 @@
+[package]
+name = "am-mpris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux D-Bus MPRIS2 integration for apple-music-rs"
+
+[dependencies]
+am-core.workspace = true
+am-playback.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+tracing.workspace = true
+url.workspace = true
+zbus = "5.19"
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

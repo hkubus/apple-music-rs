@@ -1,0 +1,31 @@
+[package]
+name = "am-backend-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust playback backend: HLS resolution, prefetch, symphonia decode, PipeWire/ALSA output"
+
+[dependencies]
+am-playback.workspace = true
+aes.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+cbc.workspace = true
+cpal = { workspace = true, optional = true }
+reqwest.workspace = true
+serde.workspace = true
+symphonia.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[features]
+default = ["audio-output"]
+# Real audio output through the system device. Disabled for decode-only builds and
+# tests that run without a sound card.
+audio-output = ["dep:cpal"]
+
+[dev-dependencies]
+tempfile.workspace = true
+url.workspace = true

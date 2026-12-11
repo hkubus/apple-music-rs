@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Apple Music Helper</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --surface: #14121a;
+        --on-surface: #e8e3f2;
+        --accent: #c8a2ff;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--surface);
+        color: var(--on-surface);
+        font: 14px/1.5 system-ui, sans-serif;
+      }
+      main {
+        display: grid;
+        align-content: center;
+        justify-items: center;
+        gap: 8px;
+        height: 100%;
+        text-align: center;
+        padding: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      #status {
+        color: var(--accent);
+      }
+      #detail {
+        opacity: 0.6;
+        font-size: 12px;
+        max-width: 36ch;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Apple Music Helper</h1>
+      <p id="status">Connecting to the backend&hellip;</p>
+      <p id="detail">Playback is driven by apple-music-rs; this window is a hidden audio host.</p>
+    </main>
+
+    <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
+    <script>
+      (() => {
+        "use strict";
+
+        const POSITION_INTERVAL_MS = 500;
+        const RECONNECT_DELAY_MS = 1000;
+
+        const statusEl = document.getElementById("status");
+        const detailEl = document.getElementById("detail");
+
+        const token = new URLSearchParams(window.location.search).get("token") || "";
+
+        let socket = null;
+        let music = null;
+        let configured = false;
+        let shuttingDown = false;
+        let positionTimer = null;
+        let commandChain = Promise.resolve();
+        let configurationWaiters = [];
+
+        function setStatus(text) {
+          statusEl.textContent = text;
+        }
+
+        function reportError(message) {
+          const text = message instanceof Error ? message.message : String(message);
+          detailEl.textContent = text;
+          console.error(text);
+          send({ type: "error", message: text });
+        }
+
+        function send(message) {
+          if (!socket || socket.readyState !== WebSocket.OPEN) return;
+          socket.send(JSON.stringify(message));
+        }
+
+        function connect() {
+          const url = `ws://${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+          socket = new WebSocket(url);
+
+          socket.addEventListener("open", () => {
+            setStatus("Connected to backend");
+            send({ type: "ready" });
+          });
+
+          socket.addEventListener("message", (event) => {
+            commandChain = commandChain
+              .then(() => handleCommand(event.data))
+              .catch((err) => reportError(err));
+          });
+
+          socket.addEventListener("close", () => {
+            stopPositionTimer();
+            if (shuttingDown) return;
+            setStatus("Backend disconnected – retrying…");
+            setTimeout(connect, RECONNECT_DELAY_MS);
+          });
+
+          socket.addEventListener("error", () => {
+            if (socket) socket.close();
+          });
+        }
+
+        async function handleCommand(raw) {
+          let message;
+          try {
+            message = JSON.parse(raw);
+          } catch (err) {
+            reportError(`malformed backend command: ${err}`);
+            return;
+          }
+
+          switch (message.type) {
+            case "configure":
+              configure(message.developer_token, message.music_user_token);
+              break;
+            case "play":
+              await playTrack(message);
+              break;
+            case "pause":
+              await pause();
+              break;
+            case "resume":
+              await resume();
+              break;
+            case "seek":
+              await seek(message.position_ms);
+              break;
+            case "set_volume":
+              setVolume(message.volume);
+              break;
+            case "shutdown":
+              shutdown();
+              break;
+            default:
+              reportError(`unknown backend command: ${message.type}`);
+          }
+        }
+
+        function configure(developerToken, musicUserToken) {
+          if (!developerToken || !musicUserToken) {
+            reportError("backend sent empty MusicKit credentials");
+            return;
+          }
+          if (!window.MusicKit) {
+            reportError("MusicKit JS failed to load from the Apple CDN");
+            return;
+          }
+          if (configured) return;
+
+          music = window.MusicKit.configure({
+            developerToken,
+            musicUserToken,
+            app: { name: "apple-music-rs", build: "0.1.0" },
+          });
+
+          music.addEventListener("playbackStateDidChange", onPlaybackStateChange);
+          music.addEventListener("nowPlayingItemDidChange", onNowPlayingItemChange);
+          configured = true;
+          setStatus("MusicKit ready");
+
+          configurationWaiters.forEach((resolve) => resolve());
+          configurationWaiters = [];
+        }
+
+        // A `play` command can arrive before `configure` has been handled; wait for it
+        // instead of failing the first track of a session.
+        function whenConfigured(timeoutMs = 15000) {
+          if (configured) return Promise.resolve();
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error("timed out waiting for MusicKit configuration")),
+              timeoutMs,
+            );
+            configurationWaiters.push(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+
+        async function playTrack({ track_id, storefront, is_library }) {
+          await whenConfigured();
+          if (!configured || !music) {
+            reportError("player is not configured yet");
+            return;
+          }
+          if (!track_id) {
+            reportError("play command is missing track_id");
+            return;
+          }
+
+          // Library songs are addressed with an `i.` prefix on the MusicKit queue.
+          const songId =
+            is_library && !String(track_id).startsWith("i.") ? `i.${track_id}` : String(track_id);
+
+          send({ type: "buffering" });
+          setStatus(`Loading ${songId}${storefront ? ` (${storefront})` : ""}`);
+          await music.setQueue({ song: songId });
+          await music.play();
+        }
+
+        async function pause() {
+          if (!music) return;
+          await music.pause();
+          stopPositionTimer();
+        }
+
+        async function resume() {
+          if (!music) {
+            reportError("resume requested before a track was queued");
+            return;
+          }
+          await music.play();
+        }
+
+        async function seek(positionMs) {
+          if (!music) return;
+          const seconds = Number(positionMs) / 1000;
+          if (!Number.isFinite(seconds) || seconds < 0) {
+            reportError(`invalid seek target: ${positionMs}`);
+            return;
+          }
+          await music.seekToTime(seconds);
+          send({ type: "position", position_ms: Math.round(seconds * 1000) });
+        }
+
+        function setVolume(volume) {
+          if (!music) return;
+          const value = Number(volume);
+          if (!Number.isFinite(value)) {
+            reportError(`invalid volume: ${volume}`);
+            return;
+          }
+          music.volume = Math.min(1, Math.max(0, value));
+        }
+
+        function onPlaybackStateChange({ state }) {
+          const states = window.MusicKit?.PlaybackStates;
+          if (!states) return;
+
+          switch (state) {
+            case states.playing:
+              setStatus("Playing");
+              send({ type: "playing" });
+              startPositionTimer();
+              break;
+            case states.paused:
+            case states.stopped:
+              send({ type: "paused" });
+              stopPositionTimer();
+              break;
+            case states.ended:
+            case states.completed:
+              stopPositionTimer();
+              send({ type: "track_ended" });
+              break;
+            case states.loading:
+            case states.waiting:
+            case states.stalled:
+            case states.seeking:
+              send({ type: "buffering" });
+              break;
+            case states.error:
+              reportError("MusicKit reported a playback error");
+              break;
+            default:
+              break;
+          }
+        }
+
+        function onNowPlayingItemChange({ item }) {
+          if (item && item.title) setStatus(`Playing ${item.title}`);
+        }
+
+        function startPositionTimer() {
+          if (positionTimer) return;
+          positionTimer = setInterval(() => {
+            if (!music) return;
+            const seconds = Number(music.currentPlaybackTime);
+            if (!Number.isFinite(seconds) || seconds < 0) return;
+            send({ type: "position", position_ms: Math.round(seconds * 1000) });
+          }, POSITION_INTERVAL_MS);
+        }
+
+        function stopPositionTimer() {
+          if (!positionTimer) return;
+          clearInterval(positionTimer);
+          positionTimer = null;
+        }
+
+        function shutdown() {
+          shuttingDown = true;
+          stopPositionTimer();
+          try {
+            if (music) music.stop();
+          } catch (err) {
+            console.error(err);
+          }
+          setStatus("Shutting down");
+          if (socket) socket.close();
+          window.close();
+        }
+
+        window.addEventListener("beforeunload", stopPositionTimer);
+
+        connect();
+      })();
+    </script>
+  </body>
+</html>
