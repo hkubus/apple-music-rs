@@ -8,9 +8,10 @@ use crate::theme::{AlphaExt, M3Tokens};
 use am_api::{PlaylistTrackInput, Song};
 use am_core::QueueItem;
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Stateful, div, prelude::*, px,
+    Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Stateful, div, prelude::*, px,
 };
+use std::time::Duration;
 
 /// How "Play Now" should start playback for a song context menu.
 #[derive(Debug, Clone)]
@@ -144,13 +145,19 @@ pub fn render_context_menu(
         };
     }
 
+    let animated_panel = panel.with_animation(
+        ("ctx-menu-enter", app.context_menu_anim_id),
+        Animation::new(Duration::from_millis(120)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+        |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(-6.0 * (1.0 - delta))),
+    );
+
     div()
         .id("context-menu-backdrop")
         .absolute()
         .inset_0()
         .on_mouse_down(MouseButton::Left, dismiss_left)
         .on_mouse_down(MouseButton::Right, dismiss_right)
-        .child(panel)
+        .child(animated_panel)
 }
 
 fn menu_header(tokens: &M3Tokens, title: &str, subtitle: &str) -> Div {
@@ -832,6 +839,12 @@ pub fn render_create_playlist_modal(
                 ),
         );
 
+    let animated_card = card.with_animation(
+        ("playlist-modal-enter", app.modal_anim_id),
+        Animation::new(Duration::from_millis(160)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+        |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(10.0 * (1.0 - delta))),
+    );
+
     div()
         .id("create-playlist-backdrop")
         .absolute()
@@ -841,5 +854,5 @@ pub fn render_create_playlist_modal(
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, dismiss)
-        .child(card)
+        .child(animated_card)
 }

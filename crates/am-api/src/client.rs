@@ -475,29 +475,47 @@ impl AppleMusicClient {
         }
 
         // 1. Apple Music's official song-seeded radio station (Infinity Autoplay).
+        //    Just like lyrics, `stations/next-tracks` requires `amp-api.music.apple.com`
+        //    when using Apple's public web developer token.
+        let use_amp = self.base_url.as_str().trim_end_matches('/') == DEFAULT_BASE_URL;
+        let amp_url = |rel: &str| {
+            if use_amp {
+                format!("{DEFAULT_AMP_API_BASE_URL}{rel}")
+            } else {
+                rel.to_string()
+            }
+        };
+
         if let Some(song_id) = seed_song_id.filter(|id| !id.is_empty() && !id.starts_with("i.")) {
             #[derive(serde::Deserialize)]
             struct StationRef {
                 id: String,
             }
-            let station_path = format!("/v1/catalog/{storefront}/songs/{song_id}/station");
-            if let Ok(station_list) = self
+            let station_path = amp_url(&format!("/v1/catalog/{storefront}/songs/{song_id}/station"));
+            let station_id = match self
                 .get_json::<ResourceList<StationRef>>(&station_path, &[])
                 .await
-                && let Some(station) = station_list.data.into_iter().next()
             {
-                let next_path = format!("/v1/me/stations/next-tracks/{}", station.id);
-                let query = vec![("limit".to_string(), limit.to_string())];
-                if let Ok(next_list) = self
-                    .send_json::<(), ResourceList<Song>>(Method::POST, &next_path, &query, None)
-                    .await
-                {
-                    push_unique(&mut songs, &mut seen, next_list.data);
-                }
+                Ok(list) => list
+                    .data
+                    .into_iter()
+                    .next()
+                    .map(|s| s.id)
+                    .unwrap_or_else(|| format!("ra.{song_id}")),
+                Err(_) => format!("ra.{song_id}"),
+            };
+
+            let next_path = amp_url(&format!("/v1/me/stations/next-tracks/{station_id}"));
+            let query = vec![("limit".to_string(), limit.to_string())];
+            if let Ok(next_list) = self
+                .send_json::<(), ResourceList<Song>>(Method::POST, &next_path, &query, None)
+                .await
+            {
+                push_unique(&mut songs, &mut seen, next_list.data);
             }
         }
 
-        if songs.len() >= (limit as usize).min(6) {
+        if songs.len() >= 4 {
             return Ok(songs);
         }
 

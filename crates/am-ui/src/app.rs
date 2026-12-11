@@ -14,9 +14,9 @@ use crate::views;
 use am_api::{Artwork, PlaylistTrackInput, Song};
 use am_core::{AppEvent, PlaybackSnapshot, PlaybackStatus, QueueItem, RepeatMode};
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point,
-    QuitMode, Render, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, size,
+    Animation, AnimationExt, App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, MouseDownEvent, NavigationDirection, Pixels, Point, QuitMode,
+    Render, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use rand::seq::{IndexedRandom, SliceRandom};
 use std::collections::HashSet;
@@ -30,6 +30,13 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// A deck-level click handler shared by every dock control.
 pub type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A point in the in-window Back/Forward navigation history.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NavEntry {
+    Route(Route),
+    Collection(MediaCard),
+}
 
 /// State for the Album / Playlist / Artist drill-down view.
 #[derive(Debug, Clone)]
@@ -75,6 +82,16 @@ pub struct AppleMusicApp {
     last_random_album_id: Option<String>,
     /// Guards against overlapping Autoplay fetches.
     autoplay_in_flight: bool,
+    /// Track IDs already played during this session so Autoplay doesn't repeat them.
+    autoplay_history: HashSet<String>,
+    /// Browser-style Back/Forward navigation stacks (wired to top bar & mouse buttons).
+    pub nav_back: Vec<NavEntry>,
+    pub nav_forward: Vec<NavEntry>,
+    /// Monotonic animation keys incremented on transitions to replay GPUI entrance animations.
+    pub nav_anim_id: usize,
+    pub panel_anim_id: usize,
+    pub context_menu_anim_id: usize,
+    pub modal_anim_id: usize,
     /// Saved volume before pressing `m` to mute, so unmuting restores it.
     pre_mute_volume: f32,
     /// Items handed to the controller, so queue rows can jump by index.
@@ -169,6 +186,13 @@ impl AppleMusicApp {
             viewport_size: (1280.0, 820.0),
             last_random_album_id: None,
             autoplay_in_flight: false,
+            autoplay_history: HashSet::new(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            nav_anim_id: 0,
+            panel_anim_id: 0,
+            context_menu_anim_id: 0,
+            modal_anim_id: 0,
             pre_mute_volume: if session.volume > 0.01 {
                 session.volume
             } else {
@@ -428,6 +452,7 @@ impl AppleMusicApp {
 
     /// Palette, lyrics, artwork, and queue refresh for a newly active track.
     fn apply_track(&mut self, item: QueueItem, cx: &mut Context<Self>) {
+        self.autoplay_history.insert(item.track.track_id.clone());
         let seed = self.seed_for_track(&item);
         let is_restored = self.restored_queue_id.take() == Some(item.queue_id)
             && self.state.status == PlaybackStatus::Stopped;
@@ -813,10 +838,16 @@ impl AppleMusicApp {
 
     /// Open the Album / Playlist / Artist detail view and fetch its real tracks.
     pub fn open_collection(&mut self, card: MediaCard, cx: &mut Context<Self>) {
+        self.push_nav_history();
+        self.open_collection_inner(card, cx);
+    }
+
+    fn open_collection_inner(&mut self, card: MediaCard, cx: &mut Context<Self>) {
         if self.state.route != Route::Collection {
             self.state.previous_route = self.state.route;
         }
         self.state.navigate(Route::Collection);
+        self.nav_anim_id = self.nav_anim_id.wrapping_add(1);
         if let Some(url) = card.artwork.clone() {
             self.ensure_artwork(url, cx);
         }
@@ -914,9 +945,67 @@ impl AppleMusicApp {
 
     /// Return from the Album / Playlist / Artist detail view to the previous screen.
     pub fn close_collection(&mut self, cx: &mut Context<Self>) {
+        if !self.nav_back.is_empty() {
+            self.navigate_back(cx);
+            return;
+        }
         let back = self.state.previous_route;
         self.state.navigate(back);
+        self.nav_anim_id = self.nav_anim_id.wrapping_add(1);
         cx.notify();
+    }
+
+    fn current_nav_entry(&self) -> NavEntry {
+        if self.state.route == Route::Collection
+            && let Some(active) = self.active_collection.as_ref()
+        {
+            NavEntry::Collection(active.card.clone())
+        } else {
+            NavEntry::Route(self.state.route)
+        }
+    }
+
+    fn push_nav_history(&mut self) {
+        let cur = self.current_nav_entry();
+        if self.nav_back.last() != Some(&cur) {
+            self.nav_back.push(cur);
+            if self.nav_back.len() > 50 {
+                self.nav_back.remove(0);
+            }
+        }
+        self.nav_forward.clear();
+    }
+
+    pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.nav_back.pop() else {
+            return;
+        };
+        let cur = self.current_nav_entry();
+        self.nav_forward.push(cur);
+        self.apply_nav_entry(target, cx);
+    }
+
+    pub fn navigate_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.nav_forward.pop() else {
+            return;
+        };
+        let cur = self.current_nav_entry();
+        self.nav_back.push(cur);
+        self.apply_nav_entry(target, cx);
+    }
+
+    fn apply_nav_entry(&mut self, entry: NavEntry, cx: &mut Context<Self>) {
+        match entry {
+            NavEntry::Route(route) => {
+                self.state.navigate(route);
+                self.nav_anim_id = self.nav_anim_id.wrapping_add(1);
+                self.prime_artwork(cx);
+                cx.notify();
+            }
+            NavEntry::Collection(card) => {
+                self.open_collection_inner(card, cx);
+            }
+        }
     }
 
     /// Play the currently opened Album / Playlist / Artist starting at `index`.
@@ -1204,6 +1293,7 @@ impl AppleMusicApp {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.context_menu_anim_id = self.context_menu_anim_id.wrapping_add(1);
         self.context_menu = Some(ContextMenuState {
             position,
             target,
@@ -1585,6 +1675,7 @@ impl AppleMusicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.modal_anim_id = self.modal_anim_id.wrapping_add(1);
         self.create_playlist_modal = Some(CreatePlaylistModal {
             name: String::new(),
             description: String::new(),
@@ -1761,11 +1852,10 @@ impl AppleMusicApp {
         }
         self.autoplay_in_flight = true;
 
-        let mut exclude: HashSet<String> = self
-            .queue_items
-            .iter()
-            .map(|i| i.track.track_id.clone())
-            .collect();
+        let mut exclude: HashSet<String> = self.autoplay_history.clone();
+        for item in &self.queue_items {
+            exclude.insert(item.track.track_id.clone());
+        }
         if let Some(ref s) = seed {
             exclude.insert(s.track.track_id.clone());
         }
@@ -1813,7 +1903,9 @@ impl AppleMusicApp {
                         picked = app.library.songs.clone();
                     }
                     if !picked.is_empty() {
-                        picked.shuffle(&mut rand::rng());
+                        if !from_catalog {
+                            picked.shuffle(&mut rand::rng());
+                        }
                         picked.truncate(12);
                         app.state.status_message = Some(if from_catalog {
                             format!("Autoplay: queued {} Apple Music tracks", picked.len())
@@ -2394,7 +2486,11 @@ impl AppleMusicApp {
 
     /// Toggle a right-hand sidebar panel (Lyrics or Queue).
     pub fn toggle_right_panel(&mut self, panel: RightPanel, cx: &mut Context<Self>) {
+        let was = self.state.right_panel;
         self.state.toggle_right_panel(panel);
+        if self.state.right_panel != RightPanel::None && self.state.right_panel != was {
+            self.panel_anim_id = self.panel_anim_id.wrapping_add(1);
+        }
         self.save_session();
         self.prime_artwork(cx);
         cx.notify();
@@ -2416,6 +2512,10 @@ impl AppleMusicApp {
     }
 
     fn go_top_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.state.route != route {
+            self.push_nav_history();
+            self.nav_anim_id = self.nav_anim_id.wrapping_add(1);
+        }
         if self.state.route == Route::Search {
             self.state.clear_search();
             self.refresh_search();
@@ -2495,6 +2595,15 @@ impl Render for AppleMusicApp {
             &self.artwork,
         ));
 
+        let animated_screen = div()
+            .size_full()
+            .child(screen)
+            .with_animation(
+                ("route-enter", self.nav_anim_id),
+                Animation::new(Duration::from_millis(180)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, delta| el.opacity(0.35 + 0.65 * delta).mt(px(8.0 * (1.0 - delta))),
+            );
+
         let main_pane = div()
             .relative()
             .flex()
@@ -2502,7 +2611,7 @@ impl Render for AppleMusicApp {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(div().size_full().child(screen))
+            .child(animated_screen)
             .child(overlay);
 
         let mut workspace = div()
@@ -2514,10 +2623,38 @@ impl Render for AppleMusicApp {
 
         match self.state.right_panel {
             RightPanel::Lyrics => {
-                workspace = workspace.child(views::lyrics::render_sidebar(self, &tokens, cx));
+                workspace = workspace.child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .child(views::lyrics::render_sidebar(self, &tokens, cx))
+                        .with_animation(
+                            ("panel-enter", self.panel_anim_id),
+                            Animation::new(Duration::from_millis(170))
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                            |el, delta| {
+                                el.opacity(0.25 + 0.75 * delta)
+                                    .ml(px(14.0 * (1.0 - delta)))
+                            },
+                        ),
+                );
             }
             RightPanel::Queue => {
-                workspace = workspace.child(views::queue::render_sidebar(self, &tokens, cx));
+                workspace = workspace.child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .child(views::queue::render_sidebar(self, &tokens, cx))
+                        .with_animation(
+                            ("panel-enter", self.panel_anim_id),
+                            Animation::new(Duration::from_millis(170))
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                            |el, delta| {
+                                el.opacity(0.25 + 0.75 * delta)
+                                    .ml(px(14.0 * (1.0 - delta)))
+                            },
+                        ),
+                );
             }
             RightPanel::None => {}
         }
@@ -2525,6 +2662,16 @@ impl Render for AppleMusicApp {
         let on_key = cx.listener(
             |app: &mut AppleMusicApp, event: &KeyDownEvent, window, cx| {
                 app.handle_global_key(event, window, cx);
+            },
+        );
+        let on_mouse_back = cx.listener(
+            |app: &mut AppleMusicApp, _event: &MouseDownEvent, _window, cx| {
+                app.navigate_back(cx);
+            },
+        );
+        let on_mouse_forward = cx.listener(
+            |app: &mut AppleMusicApp, _event: &MouseDownEvent, _window, cx| {
+                app.navigate_forward(cx);
             },
         );
 
@@ -2538,6 +2685,14 @@ impl Render for AppleMusicApp {
             .text_color(tokens.fg())
             .track_focus(&self.root_focus)
             .on_key_down(on_key)
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                on_mouse_back,
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                on_mouse_forward,
+            )
             .child(top_bar(self, &tokens, cx))
             .child(workspace);
 
@@ -2787,40 +2942,71 @@ fn top_bar(
         profile_pill = profile_pill.bg(tokens.accent_container());
     }
 
-    let can_go_back = matches!(
-        app.state.route,
-        Route::Collection | Route::NowPlaying | Route::Settings
-    );
+    let can_back = !app.nav_back.is_empty();
+    let can_forward = !app.nav_forward.is_empty();
     let go_back = cx.listener(|app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
-        if app.state.route == Route::Collection {
-            app.close_collection(cx);
-        } else {
-            let back = app.state.previous_route;
-            app.go_top_route(back, cx);
-        }
+        app.navigate_back(cx);
+    });
+    let go_forward = cx.listener(|app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+        app.navigate_forward(cx);
     });
 
-    let mut left_nav = div().flex().items_center().gap_1p5().flex_shrink_0();
-    if can_go_back {
-        left_nav = left_nav.child(
-            div()
-                .id("topbar-back")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded(px(16.0))
-                .bg(tokens.fg().with_alpha(0.06))
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.fg())
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(go_back)
-                .child("\u{2190}"),
-        );
+    let mut back_btn = div()
+        .id("topbar-back")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.0))
+        .rounded(px(15.0))
+        .bg(tokens.fg().with_alpha(if can_back { 0.06 } else { 0.02 }))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if can_back {
+            tokens.fg()
+        } else {
+            tokens.fg_variant().with_alpha(0.35)
+        })
+        .child("\u{2190}");
+    if can_back {
+        back_btn = back_btn
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(go_back);
     }
-    left_nav = left_nav.child(home_btn).child(lib_btn);
+
+    let mut fwd_btn = div()
+        .id("topbar-forward")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.0))
+        .rounded(px(15.0))
+        .bg(tokens.fg().with_alpha(if can_forward { 0.06 } else { 0.02 }))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if can_forward {
+            tokens.fg()
+        } else {
+            tokens.fg_variant().with_alpha(0.35)
+        })
+        .child("\u{2192}");
+    if can_forward {
+        fwd_btn = fwd_btn
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(go_forward);
+    }
+
+    let left_nav = div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .flex_shrink_0()
+        .child(back_btn)
+        .child(fwd_btn)
+        .child(div().w(px(4.0)))
+        .child(home_btn)
+        .child(lib_btn);
 
     div()
         .flex()
