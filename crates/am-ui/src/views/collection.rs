@@ -20,10 +20,6 @@ pub fn render(
     tokens: &M3Tokens,
     cx: &mut Context<AppleMusicApp>,
 ) -> impl IntoElement {
-    let back = cx.listener(
-        |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| app.close_collection(cx),
-    );
-
     let Some(collection) = app.active_collection.as_ref() else {
         return div()
             .id("collection-empty")
@@ -32,11 +28,6 @@ pub fn render(
             .gap_5()
             .p_6()
             .h_full()
-            .child(
-                div()
-                    .flex()
-                    .child(outlined_pill("collection-back", tokens, "\u{2190} Back").on_click(back)),
-            )
             .child(empty_state(
                 tokens,
                 "Nothing selected",
@@ -440,12 +431,6 @@ pub fn render(
         .pb(px(116.0))
         .h_full()
         .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .child(outlined_pill("collection-back", tokens, "\u{2190} Back").on_click(back)),
-        )
         .child(hero)
         .child(body)
 }

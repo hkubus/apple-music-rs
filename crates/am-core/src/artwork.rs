@@ -26,7 +26,8 @@ impl ArtworkCache {
     /// Deterministic file path for a resolved artwork URL.
     pub fn path_for_url(&self, url: &str) -> PathBuf {
         let hash = fnv1a_64(url.as_bytes());
-        let ext = url
+        let path_part = url.split('?').next().unwrap_or(url);
+        let ext = path_part
             .rsplit('.')
             .next()
             .filter(|e| matches!(*e, "jpg" | "jpeg" | "png" | "webp"))
@@ -34,16 +35,35 @@ impl ArtworkCache {
         self.dir.join(format!("{hash:016x}.{ext}"))
     }
 
-    /// Return the cached file path if already present on disk.
+    /// Return the cached file path if already present on disk (checking common extensions).
     pub fn get_cached(&self, url: &str) -> Option<PathBuf> {
-        let path = self.path_for_url(url);
-        path.exists().then_some(path)
+        let primary = self.path_for_url(url);
+        if primary.exists() {
+            return Some(primary);
+        }
+        let hash = fnv1a_64(url.as_bytes());
+        for ext in ["jpg", "png", "webp"] {
+            let candidate = self.dir.join(format!("{hash:016x}.{ext}"));
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
-    /// Write raw image bytes into the cache and return the stored file path.
+    /// Write raw image bytes into the cache using the actual image format extension.
     pub fn put(&self, url: &str, bytes: &[u8]) -> Result<PathBuf> {
         fs::create_dir_all(&self.dir)?;
-        let path = self.path_for_url(url);
+        let hash = fnv1a_64(url.as_bytes());
+        let ext = detect_image_ext(bytes).unwrap_or_else(|| {
+            let path_part = url.split('?').next().unwrap_or(url);
+            path_part
+                .rsplit('.')
+                .next()
+                .filter(|e| matches!(*e, "jpg" | "jpeg" | "png" | "webp"))
+                .unwrap_or("jpg")
+        });
+        let path = self.dir.join(format!("{hash:016x}.{ext}"));
         fs::write(&path, bytes)?;
         Ok(path)
     }
@@ -61,6 +81,18 @@ impl ArtworkCache {
         }
         let bytes = http.get(&url).send().await?.error_for_status()?.bytes().await?;
         self.put(&url, &bytes)
+    }
+}
+
+fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else {
+        None
     }
 }
 

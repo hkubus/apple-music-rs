@@ -46,7 +46,7 @@ const SYNC_LIMIT: u32 = 100;
 /// Maximum rows read back from the SQLite cache per section (effectively uncapped).
 const CACHE_PAGE: usize = 100_000;
 /// Maximum concurrent network artwork downloads (disk cache hits bypass this).
-const ARTWORK_CONCURRENCY: usize = 6;
+const ARTWORK_CONCURRENCY: usize = 12;
 /// Thumbnail edge, in pixels, requested from Apple's artwork CDN.
 pub const ARTWORK_SIZE: u32 = 240;
 /// How long boot may spend fetching the public web developer token.
@@ -971,7 +971,7 @@ impl AppRuntime {
                             .attributes
                             .editorial_notes
                             .as_ref()
-                            .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                            .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
                             .map(clean_editorial_text)
                             .filter(|s| !s.is_empty());
                         let mut parts = Vec::new();
@@ -1007,7 +1007,7 @@ impl AppRuntime {
                     };
                     let desc = pl
                         .and_then(|p| p.attributes.description)
-                        .and_then(|n| n.short.or(n.standard))
+                        .and_then(|n| n.standard.or(n.short))
                         .map(|s| clean_editorial_text(&s))
                         .filter(|s| !s.is_empty());
                     Ok((desc, None))

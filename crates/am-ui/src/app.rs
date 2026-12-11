@@ -1003,7 +1003,7 @@ impl AppleMusicApp {
                     .attributes
                     .editorial_notes
                     .as_ref()
-                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                    .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
                     .map(crate::runtime::clean_editorial_text)
                     .filter(|s| !s.is_empty());
                 let mut parts = Vec::new();
@@ -1033,7 +1033,7 @@ impl AppleMusicApp {
                     .find(|p| p.id == card.id);
                 let desc = pl
                     .and_then(|p| p.attributes.description.as_ref())
-                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
+                    .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
                     .map(crate::runtime::clean_editorial_text)
                     .filter(|s| !s.is_empty());
                 (desc, None)
@@ -1916,33 +1916,34 @@ impl AppleMusicApp {
 
     /// Prefetch thumbnails for all visible cards, track rows, and the active track.
     pub fn prime_artwork(&mut self, cx: &mut Context<Self>) {
+        // Queue artwork in strict visibility priority so the active view
+        // (currently playing track, open album/playlist, queue, search) never
+        // gets stuck waiting behind hundreds of background library thumbnails.
         let mut urls: Vec<String> = Vec::new();
-        if !self.demo_library {
+        if let Some(url) = self
+            .state
+            .now_playing
+            .as_ref()
+            .and_then(|now| now.item.artwork_url.clone())
+        {
+            urls.push(url);
+        }
+        if let Some(collection) = self.active_collection.as_ref() {
+            if let Some(url) = collection.card.artwork.clone() {
+                urls.push(url);
+            }
             urls.extend(
-                self.library
-                    .cards(self.state.library_tab, usize::MAX)
-                    .into_iter()
-                    .filter_map(|card| card.artwork),
-            );
-            urls.extend(
-                self.library
-                    .track_rows(usize::MAX)
-                    .into_iter()
-                    .filter_map(|row| row.artwork),
-            );
-            urls.extend(
-                self.up_next_rows()
-                    .into_iter()
-                    .filter_map(|row| row.artwork),
-            );
-            urls.extend(
-                self.library
-                    .rotation(usize::MAX)
-                    .into_iter()
-                    .filter_map(|card| card.artwork),
+                collection
+                    .tracks
+                    .iter()
+                    .filter_map(|song| song.attributes.artwork.as_ref().map(|a| a.url.clone())),
             );
         }
-        // Always prime search results (both song rows and album/playlist/artist cards).
+        urls.extend(
+            self.up_next_rows()
+                .into_iter()
+                .filter_map(|row| row.artwork),
+        );
         urls.extend(
             self.results
                 .track_rows(usize::MAX)
@@ -1956,24 +1957,30 @@ impl AppleMusicApp {
                 .filter_map(|card| card.artwork),
         );
         urls.extend(self.feed.iter().filter_map(|card| card.artwork.clone()));
-        if let Some(collection) = self.active_collection.as_ref() {
-            if let Some(url) = collection.card.artwork.clone() {
-                urls.push(url);
+        if !self.demo_library {
+            urls.extend(
+                self.library
+                    .cards(self.state.library_tab, usize::MAX)
+                    .into_iter()
+                    .filter_map(|card| card.artwork),
+            );
+            if self.state.route == Route::Home
+                || (self.state.route == Route::Library
+                    && self.state.library_tab == crate::state::LibraryTab::Songs)
+            {
+                urls.extend(
+                    self.library
+                        .track_rows(usize::MAX)
+                        .into_iter()
+                        .filter_map(|row| row.artwork),
+                );
             }
             urls.extend(
-                collection
-                    .tracks
-                    .iter()
-                    .filter_map(|song| song.attributes.artwork.as_ref().map(|a| a.url.clone())),
+                self.library
+                    .rotation(usize::MAX)
+                    .into_iter()
+                    .filter_map(|card| card.artwork),
             );
-        }
-        if let Some(url) = self
-            .state
-            .now_playing
-            .as_ref()
-            .and_then(|now| now.item.artwork_url.clone())
-        {
-            urls.push(url);
         }
         for url in urls {
             self.ensure_artwork(url, cx);
@@ -2780,6 +2787,41 @@ fn top_bar(
         profile_pill = profile_pill.bg(tokens.accent_container());
     }
 
+    let can_go_back = matches!(
+        app.state.route,
+        Route::Collection | Route::NowPlaying | Route::Settings
+    );
+    let go_back = cx.listener(|app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
+        if app.state.route == Route::Collection {
+            app.close_collection(cx);
+        } else {
+            let back = app.state.previous_route;
+            app.go_top_route(back, cx);
+        }
+    });
+
+    let mut left_nav = div().flex().items_center().gap_1p5().flex_shrink_0();
+    if can_go_back {
+        left_nav = left_nav.child(
+            div()
+                .id("topbar-back")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded(px(16.0))
+                .bg(tokens.fg().with_alpha(0.06))
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.fg())
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .on_click(go_back)
+                .child("\u{2190}"),
+        );
+    }
+    left_nav = left_nav.child(home_btn).child(lib_btn);
+
     div()
         .flex()
         .items_center()
@@ -2791,15 +2833,7 @@ fn top_bar(
         .bg(tokens.canvas())
         .border_b_1()
         .border_color(tokens.outline_variant().with_alpha(0.4))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(home_btn)
-                .child(lib_btn),
-        )
+        .child(left_nav)
         .child(
             div()
                 .flex()
