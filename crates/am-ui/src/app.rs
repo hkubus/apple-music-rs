@@ -1770,6 +1770,10 @@ impl AppleMusicApp {
             exclude.insert(s.track.track_id.clone());
         }
 
+        let seed_song_id = seed
+            .as_ref()
+            .filter(|s| !s.track.is_library)
+            .map(|s| s.track.track_id.clone());
         let seed_artist = seed
             .as_ref()
             .map(|s| s.artist.clone())
@@ -1778,16 +1782,24 @@ impl AppleMusicApp {
         if self.runtime.is_authenticated()
             && let Some(artist) = seed_artist
         {
-            let receiver = self.runtime.fetch_autoplay_songs(artist.clone(), 15);
+            let receiver = self
+                .runtime
+                .fetch_autoplay_songs(seed_song_id, artist.clone(), 15);
             cx.spawn(async move |weak, cx| {
                 let result = await_task(receiver).await;
                 let _ = weak.update(cx, |app, cx| {
                     app.autoplay_in_flight = false;
-                    let mut picked: Vec<Song> = result
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|s| !exclude.contains(s.playable_id()))
-                        .collect();
+                    let mut picked: Vec<Song> = match result {
+                        Ok(songs) => songs
+                            .into_iter()
+                            .filter(|s| !exclude.contains(s.playable_id()))
+                            .collect(),
+                        Err(err) => {
+                            tracing::warn!(%err, "Apple Music autoplay fetch failed");
+                            Vec::new()
+                        }
+                    };
+                    let from_catalog = !picked.is_empty();
                     if picked.is_empty() {
                         picked = app
                             .library
@@ -1803,8 +1815,14 @@ impl AppleMusicApp {
                     if !picked.is_empty() {
                         picked.shuffle(&mut rand::rng());
                         picked.truncate(12);
-                        app.state.status_message =
-                            Some(format!("Autoplay: queued {} tracks", picked.len()));
+                        app.state.status_message = Some(if from_catalog {
+                            format!("Autoplay: queued {} Apple Music tracks", picked.len())
+                        } else {
+                            format!(
+                                "Autoplay (library fallback): queued {} tracks",
+                                picked.len()
+                            )
+                        });
                         app.start_queue(&picked, 0, cx);
                     }
                 });

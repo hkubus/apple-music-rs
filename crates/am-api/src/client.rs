@@ -436,35 +436,111 @@ impl AppleMusicClient {
         self.send_empty(Method::PUT, &path, &[], Some(&body)).await
     }
 
-    /// Fetch similar/related catalog songs for Autoplay seeded by an artist name
-    /// (and optionally an artist catalog ID).
+    /// Fetch similar artists for a catalog artist
+    /// (`GET /v1/catalog/{storefront}/artists/{id}/view/similar-artists`).
+    pub async fn get_catalog_similar_artists(
+        &self,
+        storefront: &str,
+        artist_id: &str,
+        limit: Option<u32>,
+    ) -> Result<ResourceList<Artist>> {
+        let query = pagination_query(limit, None);
+        let path = format!("/v1/catalog/{storefront}/artists/{artist_id}/view/similar-artists");
+        self.get_json(&path, &query).await
+    }
+
+    /// Fetch similar/related catalog songs for Autoplay:
+    /// 1. Tries Apple Music's song radio station (`songs/{id}/station` + `me/stations/next-tracks/{station_id}`).
+    /// 2. Falls back to similar artists (`artists/{id}/view/similar-artists`) and their top songs.
+    /// 3. Falls back to catalog search for the seed artist.
     pub async fn get_autoplay_songs(
         &self,
         storefront: &str,
+        seed_song_id: Option<&str>,
         seed_artist: &str,
         limit: u32,
     ) -> Result<Vec<Song>> {
+        let mut songs = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        fn push_unique(
+            songs: &mut Vec<Song>,
+            seen: &mut std::collections::HashSet<String>,
+            batch: Vec<Song>,
+        ) {
+            for s in batch {
+                if seen.insert(s.playable_id().to_string()) {
+                    songs.push(s);
+                }
+            }
+        }
+
+        // 1. Apple Music's official song-seeded radio station (Infinity Autoplay).
+        if let Some(song_id) = seed_song_id.filter(|id| !id.is_empty() && !id.starts_with("i.")) {
+            #[derive(serde::Deserialize)]
+            struct StationRef {
+                id: String,
+            }
+            let station_path = format!("/v1/catalog/{storefront}/songs/{song_id}/station");
+            if let Ok(station_list) = self
+                .get_json::<ResourceList<StationRef>>(&station_path, &[])
+                .await
+                && let Some(station) = station_list.data.into_iter().next()
+            {
+                let next_path = format!("/v1/me/stations/next-tracks/{}", station.id);
+                let query = vec![("limit".to_string(), limit.to_string())];
+                if let Ok(next_list) = self
+                    .send_json::<(), ResourceList<Song>>(Method::POST, &next_path, &query, None)
+                    .await
+                {
+                    push_unique(&mut songs, &mut seen, next_list.data);
+                }
+            }
+        }
+
+        if songs.len() >= (limit as usize).min(6) {
+            return Ok(songs);
+        }
+
+        // 2. Similar artists' top songs from the Apple Music catalog.
         let results = self
             .search_catalog(
                 storefront,
                 seed_artist,
-                &[SearchType::Songs, SearchType::Artists],
+                &[SearchType::Artists, SearchType::Songs],
                 Some(limit),
                 None,
             )
             .await?;
 
-        let mut songs = Vec::new();
-        if let Some(artist) = results.artists.as_ref().and_then(|a| a.data.first())
-            && let Ok(top) = self
-                .get_catalog_artist_top_songs(storefront, &artist.id, Some(limit))
+        if let Some(artist) = results.artists.as_ref().and_then(|a| a.data.first()) {
+            if let Ok(similar) = self
+                .get_catalog_similar_artists(storefront, &artist.id, Some(6))
                 .await
+            {
+                for sim_artist in similar.data.into_iter().take(5) {
+                    if let Ok(top) = self
+                        .get_catalog_artist_top_songs(storefront, &sim_artist.id, Some(4))
+                        .await
+                    {
+                        push_unique(&mut songs, &mut seen, top.data);
+                    }
+                }
+            }
+            if songs.len() < 6
+                && let Ok(top) = self
+                    .get_catalog_artist_top_songs(storefront, &artist.id, Some(6))
+                    .await
+            {
+                push_unique(&mut songs, &mut seen, top.data);
+            }
+        }
+
+        if songs.len() < 4
+            && let Some(found) = results.songs
         {
-            songs.extend(top.data);
+            push_unique(&mut songs, &mut seen, found.data);
         }
-        if let Some(found) = results.songs {
-            songs.extend(found.data);
-        }
+
         Ok(songs)
     }
 

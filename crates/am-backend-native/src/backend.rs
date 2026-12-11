@@ -14,10 +14,10 @@ use crate::source::{MediaSource, StreamResolver};
 use crate::state::PlaybackState;
 use am_playback::{PlaybackBackend, PlaybackError, PlaybackEvent, Result as PlaybackResult, TrackRef};
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -64,6 +64,12 @@ struct Inner {
     track_cancel: Mutex<Option<(TrackRef, Arc<CancelToken>)>>,
     /// Single active next-track prefetch task (aborted when a newer prefetch supersedes it).
     prefetch_task: Mutex<Option<JoinHandle<()>>>,
+    /// Monotonic counter incremented on every `start_track` / `shutdown` so stale
+    /// in-flight track switches bail out instead of clobbering newer skips.
+    generation: AtomicU64,
+    /// Serializes `stop_active` + spawning the new pipeline so two concurrent
+    /// skips can never interleave and leak a running decoder task.
+    switch_lock: AsyncMutex<()>,
     active: Mutex<Option<ActiveTrack>>,
     shutting_down: AtomicBool,
 }
@@ -256,6 +262,8 @@ impl NativeBackend {
                 resolved: Mutex::new(std::collections::HashMap::new()),
                 track_cancel: Mutex::new(None),
                 prefetch_task: Mutex::new(None),
+                generation: AtomicU64::new(0),
+                switch_lock: AsyncMutex::new(()),
                 active: Mutex::new(None),
                 shutting_down: AtomicBool::new(false),
             }),
@@ -294,6 +302,32 @@ impl NativeBackend {
     async fn start_track(&self, track: TrackRef, start_ms: u64) -> Result<()> {
         self.ensure_ready()?;
 
+        // Claim a fresh generation immediately so any earlier in-flight
+        // `start_track` (still awaiting `resolve`) will bail out when it wakes.
+        let epoch = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        // Abort any in-flight prefetch and silence the outgoing track right away
+        // so rapid skips feel instant and never leak audio from older tracks.
+        if let Some(task) = self
+            .inner
+            .prefetch_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+        if let Some(active) = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            active.cancel.cancel();
+            self.inner.sink.flush();
+        }
+
         // Reuse the cached MediaSource when seeking/replaying or skipping to a
         // prefetched next track so we skip the `webPlayback` round-trip.
         let cached = self
@@ -320,6 +354,23 @@ impl NativeBackend {
                 media
             }
         };
+
+        // Superseded by a newer skip while resolving: exit without touching the
+        // newer track's audio pipeline.
+        if self.inner.generation.load(Ordering::SeqCst) != epoch {
+            debug!(track_id = %track.track_id, "skipping superseded track after resolve");
+            return Ok(());
+        }
+
+        // Serialize stop + spawn so two skips can never overwrite `active`
+        // without cancelling the previous decoder task.
+        let _switch_guard = self.inner.switch_lock.lock().await;
+        if self.inner.generation.load(Ordering::SeqCst) != epoch
+            || self.inner.shutting_down.load(Ordering::SeqCst)
+        {
+            debug!(track_id = %track.track_id, "skipping superseded track under switch_lock");
+            return Ok(());
+        }
 
         self.inner.stop_active().await;
         self.inner.sink.flush();

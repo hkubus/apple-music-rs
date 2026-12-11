@@ -922,9 +922,10 @@ impl AppRuntime {
         })
     }
 
-    /// Fetch similar songs from Apple Music for Autoplay based on the last played artist.
+    /// Fetch similar songs from Apple Music for Autoplay (radio station + similar artists).
     pub fn fetch_autoplay_songs(
         &self,
+        seed_song_id: Option<String>,
         seed_artist: String,
         limit: u32,
     ) -> oneshot::Receiver<Result<Vec<am_api::Song>, String>> {
@@ -933,7 +934,7 @@ impl AppRuntime {
         self.dispatch(async move {
             let client = client.ok_or_else(|| "not authenticated".to_string())?;
             client
-                .get_autoplay_songs(&storefront, &seed_artist, limit)
+                .get_autoplay_songs(&storefront, seed_song_id.as_deref(), &seed_artist, limit)
                 .await
                 .map_err(|err| err.to_string())
         })

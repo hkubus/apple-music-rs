@@ -41,6 +41,7 @@ struct Inner {
     status: AsyncMutex<PlaybackStatus>,
     position_ms: AtomicU64,
     volume: AtomicU32,
+    switch_gen: AtomicU64,
     shutting_down: AtomicBool,
     event_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -76,6 +77,7 @@ impl PlaybackController {
             status: AsyncMutex::new(PlaybackStatus::Stopped),
             position_ms: AtomicU64::new(0),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            switch_gen: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             event_task: Mutex::new(None),
         });
@@ -366,9 +368,10 @@ impl Inner {
 
     /// Start `item`, or stop playback when the queue produced nothing.
     async fn switch_to(&self, item: Option<QueueItem>) -> Result<Option<QueueItem>> {
+        let epoch = self.switch_gen.fetch_add(1, Ordering::SeqCst) + 1;
         match item {
             Some(item) => {
-                self.start_item(item.clone()).await?;
+                self.start_item(item.clone(), epoch).await?;
                 Ok(Some(item))
             }
             None => {
@@ -378,15 +381,23 @@ impl Inner {
         }
     }
 
-    async fn start_item(&self, item: QueueItem) -> Result<()> {
+    async fn start_item(&self, item: QueueItem, epoch: u64) -> Result<()> {
         self.position_ms.store(0, Ordering::SeqCst);
 
         if let Err(err) = self.backend.play(item.track.clone()).await {
+            if self.switch_gen.load(Ordering::SeqCst) != epoch {
+                return Ok(());
+            }
             warn!(track = %item.title, error = %err, "failed to start queued track");
             let message = format!("failed to play {}: {err}", item.title);
             self.set_status(PlaybackStatus::Stopped).await;
             self.bus.publish(AppEvent::Error(message));
             return Err(CoreError::Playback(err));
+        }
+
+        if self.switch_gen.load(Ordering::SeqCst) != epoch {
+            debug!(track = %item.title, "ignoring superseded track start");
+            return Ok(());
         }
 
         debug!(track = %item.title, "started queued track");
