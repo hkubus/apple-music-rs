@@ -129,6 +129,14 @@ impl QueueManager {
 
     /// Replace the queue with `tracks` and optionally start at `start_index`.
     pub fn set_tracks(&mut self, tracks: Vec<QueueItem>, start_index: Option<usize>) -> Option<&QueueItem> {
+        if let Some(prev) = self.current().cloned()
+            && self.history.last().map(|h| &h.track) != Some(&prev.track)
+        {
+            self.history.push(prev);
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+        }
         self.items = tracks.into_iter().map(|t| self.assign_id(t)).collect();
         self.original_order = None;
         self.shuffle = false;
@@ -273,9 +281,15 @@ impl QueueManager {
         }
     }
 
-    /// Step backward to the previous track in the queue.
+    /// Step backward to the previous track in the queue (or rewind into history at index 0).
     pub fn previous(&mut self) -> Option<&QueueItem> {
         if self.items.is_empty() {
+            if let Some(prev) = self.history.pop() {
+                let item = self.assign_id(prev);
+                self.items.push(item);
+                self.current_index = Some(0);
+                return self.current();
+            }
             self.current_index = None;
             return None;
         }
@@ -289,7 +303,43 @@ impl QueueManager {
             self.current_index = Some(cur - 1);
         } else if self.repeat == RepeatMode::All {
             self.current_index = Some(self.items.len() - 1);
+        } else if let Some(prev) = self.history.pop() {
+            let item = self.assign_id(prev);
+            let id = item.queue_id;
+            self.items.insert(0, item);
+            if let Some(ref mut orig) = self.original_order {
+                orig.insert(0, id);
+            }
+            self.current_index = Some(0);
         }
+        self.current()
+    }
+
+    /// Clear recorded playback history.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Insert `track` as the active track (pushing the previous active track to history)
+    /// while preserving all Up Next tracks behind it.
+    pub fn play_now_keeping_up_next(&mut self, track: QueueItem) -> Option<&QueueItem> {
+        if let Some(prev) = self.current().cloned() {
+            self.history.push(prev);
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+        }
+        let item = self.assign_id(track);
+        let id = item.queue_id;
+        let insert_idx = match self.current_index {
+            Some(cur) => (cur + 1).min(self.items.len()),
+            None => 0,
+        };
+        self.items.insert(insert_idx, item);
+        if let Some(ref mut orig) = self.original_order {
+            orig.push(id);
+        }
+        self.current_index = Some(insert_idx);
         self.current()
     }
 

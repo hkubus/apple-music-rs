@@ -814,6 +814,29 @@ impl AppRuntime {
         })
     }
 
+    pub fn clear_history(&self) -> oneshot::Receiver<Result<(), String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .clear_history()
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    pub fn play_now_keeping_up_next(
+        &self,
+        item: am_core::QueueItem,
+    ) -> oneshot::Receiver<Result<Option<am_core::QueueItem>, String>> {
+        let controller = self.controller();
+        self.dispatch(async move {
+            controller
+                .play_now_keeping_up_next(item)
+                .await
+                .map_err(|err| err.to_string())
+        })
+    }
+
     // ---- library mutations & autoplay -----------------------------------
 
     /// Favorite (`favorite = true`) or unfavorite (`favorite = false`) a song via Apple Music ratings.
@@ -971,7 +994,7 @@ impl AppRuntime {
                             .attributes
                             .editorial_notes
                             .as_ref()
-                            .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
+                            .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
                             .map(clean_editorial_text)
                             .filter(|s| !s.is_empty());
                         let mut parts = Vec::new();
@@ -1007,7 +1030,7 @@ impl AppRuntime {
                     };
                     let desc = pl
                         .and_then(|p| p.attributes.description)
-                        .and_then(|n| n.standard.or(n.short))
+                        .and_then(|n| n.short.or(n.standard))
                         .map(|s| clean_editorial_text(&s))
                         .filter(|s| !s.is_empty());
                     Ok((desc, None))

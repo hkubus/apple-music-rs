@@ -8,7 +8,7 @@ use crate::components::icons::{EmbeddedAssets, Icon, icon};
 use crate::components::now_playing::{DockActions, now_playing_dock};
 use crate::data::{CardKind, LibrarySnapshot, MediaCard, SearchSnapshot, demo_lyrics, demo_snapshot};
 use crate::runtime::{ARTWORK_SIZE, AppRuntime, ArtworkMap, LibrarySyncReport, await_task};
-use crate::state::{RightPanel, Route, SessionState, UiState};
+use crate::state::{QueueTab, RightPanel, Route, SessionState, UiState};
 use crate::theme::{AlphaExt, M3Theme, M3Tokens};
 use crate::views;
 use am_api::{Artwork, PlaylistTrackInput, Song};
@@ -519,6 +519,7 @@ impl AppleMusicApp {
         self.queue_index = snapshot.current_index;
         self.state.set_status(snapshot.status);
         self.state.set_up_next(snapshot.up_next);
+        self.state.queue_history = snapshot.history;
         self.state.shuffle = snapshot.shuffle;
         self.state.repeat = snapshot.repeat;
         if snapshot.position_ms > 0 {
@@ -1092,7 +1093,7 @@ impl AppleMusicApp {
                     .attributes
                     .editorial_notes
                     .as_ref()
-                    .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
+                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
                     .map(crate::runtime::clean_editorial_text)
                     .filter(|s| !s.is_empty());
                 let mut parts = Vec::new();
@@ -1122,7 +1123,7 @@ impl AppleMusicApp {
                     .find(|p| p.id == card.id);
                 let desc = pl
                     .and_then(|p| p.attributes.description.as_ref())
-                    .and_then(|n| n.standard.as_deref().or(n.short.as_deref()))
+                    .and_then(|n| n.short.as_deref().or(n.standard.as_deref()))
                     .map(crate::runtime::clean_editorial_text)
                     .filter(|s| !s.is_empty());
                 (desc, None)
@@ -1483,6 +1484,56 @@ impl AppleMusicApp {
             });
         })
         .detach();
+    }
+
+    pub fn select_queue_tab(&mut self, tab: QueueTab, cx: &mut Context<Self>) {
+        if self.state.queue_tab != tab {
+            self.state.queue_tab = tab;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_queue_history(&mut self, cx: &mut Context<Self>) {
+        let receiver = self.runtime.clear_history();
+        cx.spawn(async move |weak, cx| {
+            let _ = await_task(receiver).await;
+            let _ = weak.update(cx, |app, cx| {
+                app.state.status_message = Some("Cleared playback history".to_string());
+                app.refresh_snapshot(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Rewind/replay a track from queue history immediately while keeping Up Next intact.
+    pub fn play_history_item(&mut self, item: QueueItem, cx: &mut Context<Self>) {
+        if let Some(url) = item.artwork_url.clone() {
+            self.ensure_artwork(url, cx);
+        }
+        let receiver = self.runtime.play_now_keeping_up_next(item);
+        self.finish_skip(receiver, cx);
+    }
+
+    /// History rows in most-recent-first order for the Queue sidebar's History tab.
+    pub fn history_rows(&self) -> Vec<(QueueItem, crate::data::TrackRow)> {
+        self.state
+            .queue_history
+            .iter()
+            .rev()
+            .map(|item| {
+                let seed = self.seed_for_track(item);
+                let row = crate::data::TrackRow {
+                    id: item.track.track_id.clone(),
+                    title: item.title.clone(),
+                    artist: item.artist.clone(),
+                    album: item.album.clone(),
+                    duration_ms: item.duration_ms,
+                    seed,
+                    artwork: item.artwork_url.clone(),
+                };
+                (item.clone(), row)
+            })
+            .collect()
     }
 
     /// Pick a random album from the user's library and start playing it immediately.

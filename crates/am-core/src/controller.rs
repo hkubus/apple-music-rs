@@ -27,6 +27,7 @@ pub struct PlaybackSnapshot {
     pub shuffle: bool,
     pub queue_len: usize,
     pub up_next: Vec<QueueItem>,
+    pub history: Vec<QueueItem>,
 }
 
 /// Coordinates a [`PlaybackBackend`], the queue, and the event bus.
@@ -308,6 +309,28 @@ impl PlaybackController {
         Ok(())
     }
 
+    /// Clear recorded playback history.
+    pub async fn clear_history(&self) -> Result<()> {
+        self.inner.queue.lock().await.clear_history();
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        Ok(())
+    }
+
+    /// Play `item` immediately while keeping all currently queued Up Next tracks intact.
+    pub async fn play_now_keeping_up_next(&self, item: QueueItem) -> Result<Option<QueueItem>> {
+        self.ensure_running()?;
+        let target = {
+            self.inner
+                .queue
+                .lock()
+                .await
+                .play_now_keeping_up_next(item)
+                .cloned()
+        };
+        self.inner.bus.publish(AppEvent::QueueChanged);
+        self.inner.switch_to(target).await
+    }
+
     /// Capture the current transport, queue, and volume state.
     pub async fn snapshot(&self) -> PlaybackSnapshot {
         let status = self.inner.status().await;
@@ -323,6 +346,7 @@ impl PlaybackController {
             shuffle: queue.is_shuffled(),
             queue_len: queue.len(),
             up_next: queue.up_next().to_vec(),
+            history: queue.history().to_vec(),
         }
     }
 

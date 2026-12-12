@@ -25,6 +25,14 @@ pub enum Route {
     Collection,
 }
 
+/// Active tab inside the Queue sidebar panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum QueueTab {
+    #[default]
+    UpNext,
+    History,
+}
+
 /// Optional right-hand sidebar panel toggled from the player dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum RightPanel {
@@ -145,6 +153,8 @@ pub struct UiState {
     pub previous_route: Route,
     /// Active right-hand sidebar panel (Lyrics or Queue), if open.
     pub right_panel: RightPanel,
+    /// Active tab inside the Queue panel (Up Next or History).
+    pub queue_tab: QueueTab,
     pub library_tab: LibraryTab,
     pub search_query: String,
     pub search_focused: bool,
@@ -164,6 +174,8 @@ pub struct UiState {
     pub now_playing: Option<NowPlaying>,
     /// Up Next list, excluding the active track.
     pub up_next: Vec<QueueItem>,
+    /// Recently played tracks (oldest first in controller; displayed newest first).
+    pub queue_history: Vec<QueueItem>,
     pub lyrics: Option<SyncedLyrics>,
     /// Live drag preview fraction while the user drags the seekbar handle.
     pub dragging_seek: Option<f32>,
@@ -183,6 +195,7 @@ impl UiState {
             route: Route::Library,
             previous_route: Route::Library,
             right_panel: RightPanel::None,
+            queue_tab: QueueTab::UpNext,
             library_tab: LibraryTab::Albums,
             search_query: String::new(),
             search_focused: false,
@@ -197,6 +210,7 @@ impl UiState {
             favorites: HashSet::new(),
             now_playing: None,
             up_next: Vec::new(),
+            queue_history: Vec::new(),
             lyrics: None,
             dragging_seek: None,
             dragging_volume: false,
