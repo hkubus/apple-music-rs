@@ -465,11 +465,11 @@ impl AppRuntime {
         }) {
             Ok(Ok(service)) => Some(service),
             Ok(Err(err)) => {
-                debug!(%err, "MPRIS2 unavailable; continuing without D-Bus media keys");
+                warn!(%err, "MPRIS2 unavailable; continuing without D-Bus media keys");
                 None
             }
             Err(_) => {
-                debug!("MPRIS2 session bus timed out; continuing without D-Bus media keys");
+                warn!("MPRIS2 session bus timed out; continuing without D-Bus media keys");
                 None
             }
         };

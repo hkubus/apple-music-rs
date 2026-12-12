@@ -1,4 +1,4 @@
-//! Synced lyrics sidebar & screen: scrollable timed lines with the active line highlighted.
+//! Synced lyrics sidebar & screen: auto-following, animated timed lines with live vocal progress.
 
 use crate::app::AppleMusicApp;
 use crate::components::widgets::{artwork_view, caption, empty_state};
@@ -6,7 +6,10 @@ use crate::state::RightPanel;
 use crate::theme::AlphaExt;
 use crate::theme::M3Tokens;
 use crate::views::sidebar_shell;
-use gpui::{ClickEvent, Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, prelude::*, px, relative,
+};
+use std::time::Duration;
 
 /// Render the Lyrics panel inside the right-hand sidebar.
 pub fn render_sidebar(
@@ -38,7 +41,6 @@ fn render_body(
     cx: &mut Context<AppleMusicApp>,
 ) -> Div {
     let active = app.state.active_lyric_index();
-    let lines = lyrics_lines(app, tokens, active, cx);
 
     let mut content = div().flex().flex_col().flex_1().min_h_0().w_full();
 
@@ -46,6 +48,11 @@ fn render_body(
         let follow = cx.listener(
             |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
                 app.state.lyrics_follow = !app.state.lyrics_follow;
+                if app.state.lyrics_follow
+                    && let Some(ix) = app.state.active_lyric_index()
+                {
+                    app.scroll_lyric_into_view(ix);
+                }
                 cx.notify();
             },
         );
@@ -83,10 +90,12 @@ fn render_body(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
+                        .gap_0()
                         .child(
                             div()
                                 .w_full()
                                 .text_size(px(tokens.type_scale.body_medium))
+                                .line_height(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(tokens.fg())
                                 .overflow_hidden()
@@ -98,6 +107,7 @@ fn render_body(
                             div()
                                 .w_full()
                                 .text_size(px(tokens.type_scale.label_small))
+                                .line_height(px(15.0))
                                 .text_color(tokens.fg_variant())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -128,28 +138,20 @@ fn render_body(
         );
     }
 
-    content.child(
-        div()
-            .id("lyrics-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_3()
-            .py_3()
-            .child(lines),
-    )
-}
+    let mut scroll = div()
+        .id("lyrics-scroll")
+        .track_scroll(&app.lyrics_scroll)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px_3()
+        .py_3()
+        .gap_1p5();
 
-fn lyrics_lines(
-    app: &AppleMusicApp,
-    tokens: &M3Tokens,
-    active: Option<usize>,
-    cx: &mut Context<AppleMusicApp>,
-) -> Div {
     let Some(lyrics) = app.state.lyrics.as_ref() else {
-        return div().p_2().child(empty_state(
+        scroll = scroll.child(div().p_2().child(empty_state(
             tokens,
             "No synced lyrics",
             if app.runtime.is_authenticated() {
@@ -157,15 +159,24 @@ fn lyrics_lines(
             } else {
                 "Play a track to see synced lyrics here."
             },
-        ));
+        )));
+        return content.child(scroll);
     };
 
-    let hover = tokens.fg().with_alpha(0.06);
-    let mut column = div().flex().flex_col().gap_1p5().pb_6().w_full();
+    // Child 0: small top breathing room so early lines can sit comfortably in view.
+    scroll = scroll.child(div().h(px(32.0)).flex_shrink_0());
 
+    let hover = tokens.fg().with_alpha(0.06);
+    let pos_ms = app.state.position_ms;
+
+    // Children 1..=N: each lyric line is a direct child so `lyrics_scroll.bounds_for_item(index + 1)`
+    // resolves the exact line bounds for smooth auto-following.
     for (index, line) in lyrics.lines.iter().enumerate() {
         let is_active = active == Some(index);
+        let is_past = active.is_some_and(|a| index < a);
+        let is_next = active.is_some_and(|a| index == a + 1);
         let seek_ms = line.start_ms;
+
         let jump = cx.listener(
             move |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
                 let duration = app.state.duration_ms();
@@ -175,44 +186,101 @@ fn lyrics_lines(
                     0.0
                 };
                 app.seek_to(fraction, cx);
+                app.scroll_lyric_into_view(index);
             },
         );
 
-        let mut row = div()
-            .id(("lyric-line", index))
-            .px_3()
-            .py_2()
-            .w_full()
-            .rounded(px(tokens.shape.medium))
-            .cursor_pointer()
-            .on_click(jump)
-            .hover(move |style| style.bg(hover))
-            .text_size(px(if is_active { 17.5 } else { 15.0 }))
-            .font_weight(if is_active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if is_active {
-                tokens.on_accent_container()
-            } else {
-                tokens.fg_variant()
-            });
-
         if is_active {
-            row = row.bg(tokens.accent_container()).child(line.text.clone());
+            let line_span = line.end_ms.saturating_sub(line.start_ms).max(400);
+            let progress = ((pos_ms.saturating_sub(line.start_ms)) as f32 / line_span as f32)
+                .clamp(0.0, 1.0);
+            let active_bg = tokens.accent_container().with_alpha(0.55);
+            let bar_track = tokens.accent().with_alpha(0.18);
+            let bar_fill = tokens.accent();
+
+            let active_row = div()
+                .id(("lyric-line", index))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3p5()
+                .py_2p5()
+                .w_full()
+                .flex_shrink_0()
+                .rounded(px(tokens.shape.large))
+                .bg(active_bg)
+                .cursor_pointer()
+                .on_click(jump)
+                .child(
+                    div()
+                        .text_size(px(18.5))
+                        .line_height(px(25.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tokens.on_accent_container())
+                        .child(line.text.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(bar_track)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(progress))
+                                .rounded(px(2.0))
+                                .bg(bar_fill),
+                        ),
+                )
+                .with_animation(
+                    ("lyric-active", app.lyric_anim_id),
+                    Animation::new(Duration::from_millis(240))
+                        .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                    |el, delta| {
+                        el.opacity(0.6 + 0.4 * delta)
+                            .mt(px(4.0 * (1.0 - delta)))
+                    },
+                );
+            scroll = scroll.child(active_row);
         } else {
-            row = row.child(line.text.clone());
+            let text_alpha = if is_past {
+                0.38
+            } else if is_next {
+                0.86
+            } else {
+                0.68
+            };
+            let row = div()
+                .id(("lyric-line", index))
+                .px_3p5()
+                .py_1p5()
+                .w_full()
+                .flex_shrink_0()
+                .rounded(px(tokens.shape.medium))
+                .cursor_pointer()
+                .on_click(jump)
+                .hover(move |style| style.bg(hover).opacity(1.0))
+                .text_size(px(15.0))
+                .line_height(px(21.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.fg().with_alpha(text_alpha))
+                .child(line.text.clone());
+            scroll = scroll.child(row);
         }
-        column = column.child(row);
     }
 
-    column.child(div().px_3().pt_3().child(caption(
-        tokens,
-        if app.runtime.is_authenticated() {
-            "Synced TTML lyrics from Apple Music"
-        } else {
-            "Demo lyrics (sign in via Settings for live lyrics)"
-        },
-    )))
+    scroll = scroll
+        .child(div().px_3().pt_3().flex_shrink_0().child(caption(
+            tokens,
+            if app.runtime.is_authenticated() {
+                "Synced TTML lyrics from Apple Music"
+            } else {
+                "Demo lyrics (sign in via Settings for live lyrics)"
+            },
+        )))
+        .child(div().h(px(120.0)).flex_shrink_0());
+
+    content.child(scroll)
 }

@@ -16,7 +16,8 @@ use am_core::{AppEvent, PlaybackSnapshot, PlaybackStatus, QueueItem, RepeatMode}
 use gpui::{
     Animation, AnimationExt, App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight,
     KeyDownEvent, MouseButton, MouseDownEvent, NavigationDirection, Pixels, Point, QuitMode,
-    Render, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    Render, ScrollHandle, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*, px, size,
 };
 use rand::seq::{IndexedRandom, SliceRandom};
 use std::collections::HashSet;
@@ -92,6 +93,10 @@ pub struct AppleMusicApp {
     pub panel_anim_id: usize,
     pub context_menu_anim_id: usize,
     pub modal_anim_id: usize,
+    pub lyric_anim_id: usize,
+    /// Scroll handle for the synced lyrics panel so active lines auto-follow playback.
+    pub lyrics_scroll: ScrollHandle,
+    last_active_lyric: Option<usize>,
     /// Saved volume before pressing `m` to mute, so unmuting restores it.
     pre_mute_volume: f32,
     /// Items handed to the controller, so queue rows can jump by index.
@@ -193,6 +198,9 @@ impl AppleMusicApp {
             panel_anim_id: 0,
             context_menu_anim_id: 0,
             modal_anim_id: 0,
+            lyric_anim_id: 0,
+            lyrics_scroll: ScrollHandle::new(),
+            last_active_lyric: None,
             pre_mute_volume: if session.volume > 0.01 {
                 session.volume
             } else {
@@ -2562,6 +2570,27 @@ impl AppleMusicApp {
         cx.notify();
     }
 
+    /// Scroll the lyrics viewport so lyric line `index` sits comfortably in the upper-middle third.
+    pub fn scroll_lyric_into_view(&self, index: usize) {
+        let child_ix = index + 1; // child 0 is the top spacer
+        let viewport = self.lyrics_scroll.bounds();
+        let viewport_h = f32::from(viewport.size.height);
+        if viewport_h > 40.0
+            && let Some(item_bounds) = self.lyrics_scroll.bounds_for_item(child_ix)
+        {
+            let current_offset_y = f32::from(self.lyrics_scroll.offset().y);
+            // Item's position relative to the scroll container's top (content space).
+            let item_content_top =
+                f32::from(item_bounds.origin.y - viewport.origin.y) - current_offset_y;
+            let item_h = f32::from(item_bounds.size.height);
+            let target_scroll = (item_content_top + item_h * 0.5 - viewport_h * 0.36).max(0.0);
+            self.lyrics_scroll
+                .set_offset(point(px(0.0), px(-target_scroll)));
+        } else {
+            self.lyrics_scroll.scroll_to_item(child_ix);
+        }
+    }
+
     fn go_top_route(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.state.route != route {
             self.push_nav_history();
@@ -2588,6 +2617,16 @@ impl Drop for AppleMusicApp {
 impl Render for AppleMusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
+        let active_lyric = self.state.active_lyric_index();
+        if active_lyric != self.last_active_lyric {
+            self.last_active_lyric = active_lyric;
+            self.lyric_anim_id = self.lyric_anim_id.wrapping_add(1);
+            if self.state.lyrics_follow
+                && let Some(ix) = active_lyric
+            {
+                self.scroll_lyric_into_view(ix);
+            }
+        }
         self.state.search_focused = self.search_focus.is_focused(window);
         self.state.settings_focused = self.token_focus.is_focused(window);
         if !self.state.search_focused

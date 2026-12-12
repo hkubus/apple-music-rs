@@ -537,7 +537,6 @@ impl MprisService {
         let shared = MprisShared::new(commands);
 
         let connection = Connection::session().await?;
-        connection.request_name(BUS_NAME).await?;
 
         connection
             .object_server()
@@ -547,6 +546,11 @@ impl MprisService {
             .object_server()
             .at(OBJECT_PATH, PlayerInterface::new(Arc::clone(&shared)))
             .await?;
+
+        let flags = zbus::fdo::RequestNameFlags::ReplaceExisting
+            | zbus::fdo::RequestNameFlags::AllowReplacement
+            | zbus::fdo::RequestNameFlags::DoNotQueue;
+        connection.request_name_with_flags(BUS_NAME, flags).await?;
 
         let shutdown = CancellationToken::new();
         let bridge = tokio::spawn(run_bridge(
