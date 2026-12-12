@@ -6,9 +6,7 @@ use crate::state::RightPanel;
 use crate::theme::AlphaExt;
 use crate::theme::M3Tokens;
 use crate::views::sidebar_shell;
-use gpui::{
-    Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, point, prelude::*, px,
-};
+use gpui::{Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, prelude::*, px};
 use std::time::Duration;
 
 /// Render the Lyrics panel inside the right-hand sidebar.
@@ -52,7 +50,7 @@ fn render_body(
                     && let Some(ix) = app.state.active_lyric_index()
                 {
                     app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
-                    app.scroll_lyric_into_view(ix);
+                    app.scroll_lyric_into_view(ix, cx);
                 }
                 cx.notify();
             },
@@ -166,12 +164,10 @@ fn render_body(
     };
 
     // Child 0: gliding highlight pill that smoothly moves from the previous lyric
-    // to the active lyric while also interpolating the scroll viewport smoothly.
+    // to the active lyric. All lyric lines share identical typography metrics so
+    // the pill always wraps the text cleanly with zero reflow or clipping.
     let highlight_pill = if let Some((to_y, to_h)) = app.lyric_hl_to {
         let (from_y, from_h) = app.lyric_hl_from.unwrap_or((to_y, to_h));
-        let scroll_handle = app.lyrics_scroll.clone();
-        let scroll_anim = app.lyric_scroll_anim;
-        let follow = app.state.lyrics_follow;
         let bg = tokens.accent_container().with_alpha(0.6);
         div()
             .absolute()
@@ -181,15 +177,11 @@ fn render_body(
             .bg(bg)
             .with_animation(
                 ("lyric-glide", app.lyric_anim_id),
-                Animation::new(Duration::from_millis(320))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(4)),
+                Animation::new(Duration::from_millis(260))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                 move |el, delta| {
                     let y = from_y + (to_y - from_y) * delta;
                     let h = from_h + (to_h - from_h) * delta;
-                    if follow && let Some((sy0, sy1)) = scroll_anim {
-                        let sy = sy0 + (sy1 - sy0) * delta;
-                        scroll_handle.set_offset(point(px(0.0), px(-sy)));
-                    }
                     el.top(px(y)).h(px(h))
                 },
             )
@@ -221,7 +213,7 @@ fn render_body(
                 };
                 app.seek_to(fraction, cx);
                 app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
-                app.scroll_lyric_into_view(index);
+                app.scroll_lyric_into_view(index, cx);
                 cx.notify();
             },
         );
@@ -236,6 +228,8 @@ fn render_body(
             tokens.fg().with_alpha(0.68)
         };
 
+        // Identical font size, line height, and weight across all lines so
+        // activating a line never causes text reflow or height mismatch with the pill.
         let mut row = div()
             .id(("lyric-line", index))
             .px_3p5()
@@ -245,13 +239,9 @@ fn render_body(
             .rounded(px(tokens.shape.large))
             .cursor_pointer()
             .on_click(jump)
-            .text_size(px(if is_active { 17.5 } else { 15.0 }))
-            .line_height(px(if is_active { 24.0 } else { 21.0 }))
-            .font_weight(if is_active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .text_size(px(16.0))
+            .line_height(px(23.0))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(text_color)
             .child(line.text.clone());
 
