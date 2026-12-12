@@ -407,6 +407,19 @@ impl UiState {
             .and_then(|lyrics| lyrics.active_line_index(self.position_ms))
     }
 
+    /// Sticky lyric index for display: stays on the most recently started line
+    /// across gaps between lines so the highlight never flickers or disappears.
+    pub fn display_lyric_index(&self) -> Option<usize> {
+        let lyrics = self.lyrics.as_ref()?;
+        if let Some(exact) = lyrics.active_line_index(self.position_ms) {
+            return Some(exact);
+        }
+        lyrics
+            .lines
+            .iter()
+            .rposition(|line| self.position_ms >= line.start_ms)
+    }
+
     /// Text of the active lyric line, if the current track has synced lyrics.
     pub fn active_lyric(&self) -> Option<&str> {
         let index = self.active_lyric_index()?;

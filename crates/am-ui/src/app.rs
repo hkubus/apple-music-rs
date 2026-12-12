@@ -2579,13 +2579,16 @@ impl AppleMusicApp {
         cx.notify();
     }
 
-    /// Measure lyric line `index` in scroll-content coordinates (`(content_top, height)`).
+    /// Measure lyric line `index` in unscrolled content coordinates (`(content_top, height)`).
+    ///
+    /// GPUI's `ScrollHandle::bounds_for_item` stores raw Taffy `layout_bounds`
+    /// (unscrolled, relative to window origin), so subtracting `viewport.origin.y`
+    /// directly yields exact content-space Y without adjusting for `offset().y`.
     fn lyric_line_rect(&self, index: usize) -> Option<(f32, f32)> {
         let child_ix = index + 1; // child 0 = top spacer, children 1..=N = lyric lines
         let viewport = self.lyrics_scroll.bounds();
         let item_bounds = self.lyrics_scroll.bounds_for_item(child_ix)?;
-        let current_offset_y = f32::from(self.lyrics_scroll.offset().y);
-        let content_top = f32::from(item_bounds.origin.y - viewport.origin.y) - current_offset_y;
+        let content_top = f32::from(item_bounds.origin.y - viewport.origin.y);
         let item_h = f32::from(item_bounds.size.height);
         Some((content_top, item_h))
     }
@@ -2671,7 +2674,7 @@ impl Drop for AppleMusicApp {
 impl Render for AppleMusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
-        let active_lyric = self.state.active_lyric_index();
+        let active_lyric = self.state.display_lyric_index();
         if active_lyric != self.last_active_lyric {
             self.last_active_lyric = active_lyric;
             if let Some(ix) = active_lyric {

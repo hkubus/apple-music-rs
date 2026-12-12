@@ -37,7 +37,7 @@ fn render_body(
     tokens: &M3Tokens,
     cx: &mut Context<AppleMusicApp>,
 ) -> Div {
-    let active = app.state.active_lyric_index();
+    let active = app.state.display_lyric_index();
 
     let mut content = div().flex().flex_col().flex_1().min_h_0().w_full();
 
@@ -46,7 +46,7 @@ fn render_body(
             |app: &mut AppleMusicApp, _event: &ClickEvent, _window, cx| {
                 app.state.lyrics_follow = !app.state.lyrics_follow;
                 if app.state.lyrics_follow
-                    && let Some(ix) = app.state.active_lyric_index()
+                    && let Some(ix) = app.state.display_lyric_index()
                 {
                     app.scroll_lyric_into_view(ix, cx);
                 }
