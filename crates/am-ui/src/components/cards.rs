@@ -16,10 +16,10 @@ pub type CardOpen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// Callback invoked when a card is right-clicked (index + cursor position).
 pub type CardContextMenu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
-/// Spacing between grid cards in pixels (`gap_4`).
-const GRID_GAP: f32 = 16.0;
+/// Spacing between grid cards in pixels (`gap_3`).
+const GRID_GAP: f32 = 12.0;
 /// Preferred minimum card width before adding another column.
-const MIN_CARD_WIDTH: f32 = 185.0;
+const MIN_CARD_WIDTH: f32 = 148.0;
 
 fn kind_symbol(kind: CardKind) -> &'static str {
     match kind {
@@ -46,7 +46,7 @@ pub fn media_card(
     on_play: impl Fn(&mut Window, &mut App) + 'static,
     on_context_menu: Option<impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static>,
 ) -> Stateful<Div> {
-    let art = (width - 24.0).max(96.0);
+    let art = (width - 20.0).max(88.0);
     let radius = tokens.shape.artwork_corner(art);
     let hover = tokens.surface_high();
     let group_name: SharedString = format!("{prefix}-grp-{index}").into();
@@ -60,8 +60,8 @@ pub fn media_card(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(40.0))
-        .rounded(px(20.0))
+        .size(px(36.0))
+        .rounded(px(18.0))
         .bg(tokens.accent())
         .shadow_lg()
         .cursor_pointer()
@@ -72,7 +72,7 @@ pub fn media_card(
             cx.stop_propagation();
             on_play(window, cx);
         })
-        .child(icon(Icon::Play, 17.0, tokens.on_accent()));
+        .child(icon(Icon::Play, 15.0, tokens.on_accent()));
 
     let mut card_el = div()
         .id((prefix, index))
@@ -80,12 +80,12 @@ pub fn media_card(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .gap_2p5()
-        .p_3()
+        .gap_2()
+        .p_2p5()
         .w(px(width))
         .min_w_0()
         .overflow_hidden()
-        .rounded(px(tokens.shape.extra_large))
+        .rounded(px(tokens.shape.large))
         .bg(tokens.surface_low())
         .border_1()
         .border_color(tokens.outline_variant())
@@ -123,13 +123,14 @@ pub fn media_card(
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .gap_0p5()
+                .gap_0()
                 .w_full()
                 .min_w_0()
                 .child(
                     div()
                         .w_full()
-                        .text_size(px(tokens.type_scale.body_large))
+                        .text_size(px(tokens.type_scale.body_medium))
+                        .line_height(px(19.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tokens.fg())
                         .overflow_hidden()
@@ -141,6 +142,7 @@ pub fn media_card(
                     div()
                         .w_full()
                         .text_size(px(tokens.type_scale.body_small))
+                        .line_height(px(16.0))
                         .text_color(tokens.fg_variant())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -168,9 +170,9 @@ pub fn card_grid(
 ) -> Div {
     let (cols, card_width) = grid_geometry(available_width);
 
-    let mut container = div().flex().flex_col().flex_shrink_0().gap_4().w_full();
+    let mut container = div().flex().flex_col().flex_shrink_0().gap_3().w_full();
     for (row_idx, chunk) in cards.chunks(cols).enumerate() {
-        let mut row = div().flex().flex_row().flex_shrink_0().gap_4().w_full();
+        let mut row = div().flex().flex_row().flex_shrink_0().gap_3().w_full();
         for (col_idx, card) in chunk.iter().enumerate() {
             let index = row_idx * cols + col_idx;
             let on_open = on_open.clone();
@@ -199,10 +201,10 @@ pub fn card_grid(
 
 /// Compute `(columns, card_width)` for a given container width.
 pub fn grid_geometry(available_width: f32) -> (usize, f32) {
-    let width = available_width.max(360.0);
+    let width = available_width.max(320.0);
     let cols = ((width + GRID_GAP) / (MIN_CARD_WIDTH + GRID_GAP))
         .floor()
-        .clamp(2.0, 8.0) as usize;
+        .clamp(2.0, 10.0) as usize;
     let card_width = ((width - GRID_GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     (cols, card_width)
 }
@@ -234,8 +236,8 @@ pub fn virtual_card_grid(
                     .flex()
                     .flex_row()
                     .flex_shrink_0()
-                    .gap_4()
-                    .pb_4()
+                    .gap_3()
+                    .pb_3()
                     .w_full();
                 for (offset, card) in cards[start..end].iter().enumerate() {
                     let index = start + offset;
