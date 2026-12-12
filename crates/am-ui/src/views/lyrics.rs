@@ -1,4 +1,4 @@
-//! Synced lyrics sidebar & screen: auto-following, animated timed lines with live vocal progress.
+//! Synced lyrics sidebar & screen: gliding highlight pill and smooth auto-following scroll.
 
 use crate::app::AppleMusicApp;
 use crate::components::widgets::{artwork_view, caption, empty_state};
@@ -7,7 +7,7 @@ use crate::theme::AlphaExt;
 use crate::theme::M3Tokens;
 use crate::views::sidebar_shell;
 use gpui::{
-    Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, prelude::*, px, relative,
+    Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, point, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -51,6 +51,7 @@ fn render_body(
                 if app.state.lyrics_follow
                     && let Some(ix) = app.state.active_lyric_index()
                 {
+                    app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
                     app.scroll_lyric_into_view(ix);
                 }
                 cx.notify();
@@ -140,6 +141,7 @@ fn render_body(
 
     let mut scroll = div()
         .id("lyrics-scroll")
+        .relative()
         .track_scroll(&app.lyrics_scroll)
         .flex()
         .flex_col()
@@ -163,14 +165,46 @@ fn render_body(
         return content.child(scroll);
     };
 
-    // Child 0: small top breathing room so early lines can sit comfortably in view.
-    scroll = scroll.child(div().h(px(32.0)).flex_shrink_0());
+    // Child 0: gliding highlight pill that smoothly moves from the previous lyric
+    // to the active lyric while also interpolating the scroll viewport smoothly.
+    let highlight_pill = if let Some((to_y, to_h)) = app.lyric_hl_to {
+        let (from_y, from_h) = app.lyric_hl_from.unwrap_or((to_y, to_h));
+        let scroll_handle = app.lyrics_scroll.clone();
+        let scroll_anim = app.lyric_scroll_anim;
+        let follow = app.state.lyrics_follow;
+        let bg = tokens.accent_container().with_alpha(0.6);
+        div()
+            .absolute()
+            .left_3()
+            .right_3()
+            .rounded(px(tokens.shape.large))
+            .bg(bg)
+            .with_animation(
+                ("lyric-glide", app.lyric_anim_id),
+                Animation::new(Duration::from_millis(320))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(4)),
+                move |el, delta| {
+                    let y = from_y + (to_y - from_y) * delta;
+                    let h = from_h + (to_h - from_h) * delta;
+                    if follow && let Some((sy0, sy1)) = scroll_anim {
+                        let sy = sy0 + (sy1 - sy0) * delta;
+                        scroll_handle.set_offset(point(px(0.0), px(-sy)));
+                    }
+                    el.top(px(y)).h(px(h))
+                },
+            )
+            .into_any_element()
+    } else {
+        div().absolute().h(px(0.0)).into_any_element()
+    };
+
+    // Child 0 = highlight pill, Child 1 = top spacer, Children 2..=N+1 = lyric lines.
+    scroll = scroll
+        .child(highlight_pill)
+        .child(div().h(px(32.0)).flex_shrink_0());
 
     let hover = tokens.fg().with_alpha(0.06);
-    let pos_ms = app.state.position_ms;
 
-    // Children 1..=N: each lyric line is a direct child so `lyrics_scroll.bounds_for_item(index + 1)`
-    // resolves the exact line bounds for smooth auto-following.
     for (index, line) in lyrics.lines.iter().enumerate() {
         let is_active = active == Some(index);
         let is_past = active.is_some_and(|a| index < a);
@@ -186,89 +220,49 @@ fn render_body(
                     0.0
                 };
                 app.seek_to(fraction, cx);
+                app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
                 app.scroll_lyric_into_view(index);
+                cx.notify();
             },
         );
 
-        if is_active {
-            let line_span = line.end_ms.saturating_sub(line.start_ms).max(400);
-            let progress = ((pos_ms.saturating_sub(line.start_ms)) as f32 / line_span as f32)
-                .clamp(0.0, 1.0);
-            let active_bg = tokens.accent_container().with_alpha(0.55);
-            let bar_track = tokens.accent().with_alpha(0.18);
-            let bar_fill = tokens.accent();
-
-            let active_row = div()
-                .id(("lyric-line", index))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .px_3p5()
-                .py_2p5()
-                .w_full()
-                .flex_shrink_0()
-                .rounded(px(tokens.shape.large))
-                .bg(active_bg)
-                .cursor_pointer()
-                .on_click(jump)
-                .child(
-                    div()
-                        .text_size(px(18.5))
-                        .line_height(px(25.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(tokens.on_accent_container())
-                        .child(line.text.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(3.0))
-                        .rounded(px(2.0))
-                        .bg(bar_track)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(progress))
-                                .rounded(px(2.0))
-                                .bg(bar_fill),
-                        ),
-                )
-                .with_animation(
-                    ("lyric-active", app.lyric_anim_id),
-                    Animation::new(Duration::from_millis(240))
-                        .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                    |el, delta| {
-                        el.opacity(0.6 + 0.4 * delta)
-                            .mt(px(4.0 * (1.0 - delta)))
-                    },
-                );
-            scroll = scroll.child(active_row);
+        let text_color = if is_active {
+            tokens.on_accent_container()
+        } else if is_past {
+            tokens.fg().with_alpha(0.38)
+        } else if is_next {
+            tokens.fg().with_alpha(0.86)
         } else {
-            let text_alpha = if is_past {
-                0.38
-            } else if is_next {
-                0.86
+            tokens.fg().with_alpha(0.68)
+        };
+
+        let mut row = div()
+            .id(("lyric-line", index))
+            .px_3p5()
+            .py_2()
+            .w_full()
+            .flex_shrink_0()
+            .rounded(px(tokens.shape.large))
+            .cursor_pointer()
+            .on_click(jump)
+            .text_size(px(if is_active { 17.5 } else { 15.0 }))
+            .line_height(px(if is_active { 24.0 } else { 21.0 }))
+            .font_weight(if is_active {
+                FontWeight::BOLD
             } else {
-                0.68
-            };
-            let row = div()
-                .id(("lyric-line", index))
-                .px_3p5()
-                .py_1p5()
-                .w_full()
-                .flex_shrink_0()
-                .rounded(px(tokens.shape.medium))
-                .cursor_pointer()
-                .on_click(jump)
-                .hover(move |style| style.bg(hover).opacity(1.0))
-                .text_size(px(15.0))
-                .line_height(px(21.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.fg().with_alpha(text_alpha))
-                .child(line.text.clone());
-            scroll = scroll.child(row);
+                FontWeight::MEDIUM
+            })
+            .text_color(text_color)
+            .child(line.text.clone());
+
+        if !is_active {
+            row = row.hover(move |style| style.bg(hover).opacity(1.0));
+        } else if app.lyric_hl_to.is_none() {
+            // Fallback fill only on the single frame before bounds are first measured.
+            row = row.bg(tokens.accent_container().with_alpha(0.6));
         }
+
+        scroll = scroll.child(row);
     }
 
     scroll = scroll

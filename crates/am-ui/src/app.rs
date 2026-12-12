@@ -97,6 +97,11 @@ pub struct AppleMusicApp {
     /// Scroll handle for the synced lyrics panel so active lines auto-follow playback.
     pub lyrics_scroll: ScrollHandle,
     last_active_lyric: Option<usize>,
+    /// Animated highlight pill `(top, height)` in lyrics content coordinates `(from, to)`.
+    pub lyric_hl_from: Option<(f32, f32)>,
+    pub lyric_hl_to: Option<(f32, f32)>,
+    /// Smooth scroll animation endpoints `(from_scroll_y, to_scroll_y)`.
+    pub lyric_scroll_anim: Option<(f32, f32)>,
     /// Saved volume before pressing `m` to mute, so unmuting restores it.
     pre_mute_volume: f32,
     /// Items handed to the controller, so queue rows can jump by index.
@@ -201,6 +206,9 @@ impl AppleMusicApp {
             lyric_anim_id: 0,
             lyrics_scroll: ScrollHandle::new(),
             last_active_lyric: None,
+            lyric_hl_from: None,
+            lyric_hl_to: None,
+            lyric_scroll_anim: None,
             pre_mute_volume: if session.volume > 0.01 {
                 session.volume
             } else {
@@ -461,6 +469,10 @@ impl AppleMusicApp {
     /// Palette, lyrics, artwork, and queue refresh for a newly active track.
     fn apply_track(&mut self, item: QueueItem, cx: &mut Context<Self>) {
         self.autoplay_history.insert(item.track.track_id.clone());
+        self.last_active_lyric = None;
+        self.lyric_hl_from = None;
+        self.lyric_hl_to = None;
+        self.lyric_scroll_anim = None;
         let seed = self.seed_for_track(&item);
         let is_restored = self.restored_queue_id.take() == Some(item.queue_id)
             && self.state.status == PlaybackStatus::Stopped;
@@ -2570,23 +2582,36 @@ impl AppleMusicApp {
         cx.notify();
     }
 
-    /// Scroll the lyrics viewport so lyric line `index` sits comfortably in the upper-middle third.
-    pub fn scroll_lyric_into_view(&self, index: usize) {
-        let child_ix = index + 1; // child 0 is the top spacer
+    /// Measure lyric line `index` in content coordinates (`(top, height)`).
+    fn lyric_line_rect(&self, index: usize) -> Option<(f32, f32)> {
+        let child_ix = index + 2; // child 0 = highlight pill, child 1 = top spacer
         let viewport = self.lyrics_scroll.bounds();
-        let viewport_h = f32::from(viewport.size.height);
-        if viewport_h > 40.0
-            && let Some(item_bounds) = self.lyrics_scroll.bounds_for_item(child_ix)
-        {
-            let current_offset_y = f32::from(self.lyrics_scroll.offset().y);
-            // Item's position relative to the scroll container's top (content space).
-            let item_content_top =
-                f32::from(item_bounds.origin.y - viewport.origin.y) - current_offset_y;
-            let item_h = f32::from(item_bounds.size.height);
-            let target_scroll = (item_content_top + item_h * 0.5 - viewport_h * 0.36).max(0.0);
-            self.lyrics_scroll
-                .set_offset(point(px(0.0), px(-target_scroll)));
-        } else {
+        let item_bounds = self.lyrics_scroll.bounds_for_item(child_ix)?;
+        let current_offset_y = f32::from(self.lyrics_scroll.offset().y);
+        let item_top = f32::from(item_bounds.origin.y - viewport.origin.y) - current_offset_y;
+        let item_h = f32::from(item_bounds.size.height);
+        Some((item_top, item_h))
+    }
+
+    /// Glide the highlight pill and smoothly scroll the lyrics viewport to center `index`.
+    pub fn scroll_lyric_into_view(&mut self, index: usize) {
+        let child_ix = index + 2;
+        if let Some((item_top, item_h)) = self.lyric_line_rect(index) {
+            let prev = self.lyric_hl_to.unwrap_or((item_top, item_h));
+            self.lyric_hl_from = Some(prev);
+            self.lyric_hl_to = Some((item_top, item_h));
+
+            if self.state.lyrics_follow {
+                let viewport_h = f32::from(self.lyrics_scroll.bounds().size.height);
+                if viewport_h > 40.0 {
+                    let from_scroll = (-f32::from(self.lyrics_scroll.offset().y)).max(0.0);
+                    let to_scroll = (item_top + item_h * 0.5 - viewport_h * 0.36).max(0.0);
+                    self.lyric_scroll_anim = Some((from_scroll, to_scroll));
+                }
+            } else {
+                self.lyric_scroll_anim = None;
+            }
+        } else if self.state.lyrics_follow {
             self.lyrics_scroll.scroll_to_item(child_ix);
         }
     }
@@ -2621,10 +2646,20 @@ impl Render for AppleMusicApp {
         if active_lyric != self.last_active_lyric {
             self.last_active_lyric = active_lyric;
             self.lyric_anim_id = self.lyric_anim_id.wrapping_add(1);
-            if self.state.lyrics_follow
-                && let Some(ix) = active_lyric
-            {
+            if let Some(ix) = active_lyric {
                 self.scroll_lyric_into_view(ix);
+            } else {
+                self.lyric_hl_from = None;
+                self.lyric_hl_to = None;
+                self.lyric_scroll_anim = None;
+            }
+        } else if self.lyric_hl_to.is_none()
+            && let Some(ix) = active_lyric
+        {
+            // First frame after layout measures the lyric items: seed the highlight pill rect.
+            if let Some(rect) = self.lyric_line_rect(ix) {
+                self.lyric_hl_from = Some(rect);
+                self.lyric_hl_to = Some(rect);
             }
         }
         self.state.search_focused = self.search_focus.is_focused(window);
