@@ -1,4 +1,4 @@
-//! Synced lyrics sidebar & screen: gliding highlight pill and smooth auto-following scroll.
+//! Synced lyrics sidebar & screen: 60fps gliding highlight pill and smooth auto-following scroll.
 
 use crate::app::AppleMusicApp;
 use crate::components::widgets::{artwork_view, caption, empty_state};
@@ -6,8 +6,7 @@ use crate::state::RightPanel;
 use crate::theme::AlphaExt;
 use crate::theme::M3Tokens;
 use crate::views::sidebar_shell;
-use gpui::{Animation, AnimationExt, ClickEvent, Context, Div, FontWeight, div, prelude::*, px};
-use std::time::Duration;
+use gpui::{ClickEvent, Context, Div, FontWeight, div, prelude::*, px};
 
 /// Render the Lyrics panel inside the right-hand sidebar.
 pub fn render_sidebar(
@@ -49,7 +48,6 @@ fn render_body(
                 if app.state.lyrics_follow
                     && let Some(ix) = app.state.active_lyric_index()
                 {
-                    app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
                     app.scroll_lyric_into_view(ix, cx);
                 }
                 cx.notify();
@@ -137,21 +135,8 @@ fn render_body(
         );
     }
 
-    let mut scroll = div()
-        .id("lyrics-scroll")
-        .relative()
-        .track_scroll(&app.lyrics_scroll)
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px_3()
-        .py_3()
-        .gap_1p5();
-
     let Some(lyrics) = app.state.lyrics.as_ref() else {
-        scroll = scroll.child(div().p_2().child(empty_state(
+        return content.child(div().p_4().child(empty_state(
             tokens,
             "No synced lyrics",
             if app.runtime.is_authenticated() {
@@ -160,39 +145,19 @@ fn render_body(
                 "Play a track to see synced lyrics here."
             },
         )));
-        return content.child(scroll);
     };
 
-    // Child 0: gliding highlight pill that smoothly moves from the previous lyric
-    // to the active lyric. All lyric lines share identical typography metrics so
-    // the pill always wraps the text cleanly with zero reflow or clipping.
-    let highlight_pill = if let Some((to_y, to_h)) = app.lyric_hl_to {
-        let (from_y, from_h) = app.lyric_hl_from.unwrap_or((to_y, to_h));
-        let bg = tokens.accent_container().with_alpha(0.6);
-        div()
-            .absolute()
-            .left_3()
-            .right_3()
-            .rounded(px(tokens.shape.large))
-            .bg(bg)
-            .with_animation(
-                ("lyric-glide", app.lyric_anim_id),
-                Animation::new(Duration::from_millis(260))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                move |el, delta| {
-                    let y = from_y + (to_y - from_y) * delta;
-                    let h = from_h + (to_h - from_h) * delta;
-                    el.top(px(y)).h(px(h))
-                },
-            )
-            .into_any_element()
-    } else {
-        div().absolute().h(px(0.0)).into_any_element()
-    };
-
-    // Child 0 = highlight pill, Child 1 = top spacer, Children 2..=N+1 = lyric lines.
-    scroll = scroll
-        .child(highlight_pill)
+    // Child 0 = top spacer, Children 1..=N = lyric lines.
+    let mut scroll = div()
+        .id("lyrics-scroll")
+        .track_scroll(&app.lyrics_scroll)
+        .flex()
+        .flex_col()
+        .size_full()
+        .overflow_y_scroll()
+        .px_3()
+        .py_3()
+        .gap_1p5()
         .child(div().h(px(32.0)).flex_shrink_0());
 
     let hover = tokens.fg().with_alpha(0.06);
@@ -212,7 +177,6 @@ fn render_body(
                     0.0
                 };
                 app.seek_to(fraction, cx);
-                app.lyric_anim_id = app.lyric_anim_id.wrapping_add(1);
                 app.scroll_lyric_into_view(index, cx);
                 cx.notify();
             },
@@ -228,8 +192,8 @@ fn render_body(
             tokens.fg().with_alpha(0.68)
         };
 
-        // Identical font size, line height, and weight across all lines so
-        // activating a line never causes text reflow or height mismatch with the pill.
+        // Uniform font size & line height across all lines so activating a line
+        // never triggers text reflow or pill/text misalignment.
         let mut row = div()
             .id(("lyric-line", index))
             .px_3p5()
@@ -247,8 +211,7 @@ fn render_body(
 
         if !is_active {
             row = row.hover(move |style| style.bg(hover).opacity(1.0));
-        } else if app.lyric_hl_to.is_none() {
-            // Fallback fill only on the single frame before bounds are first measured.
+        } else if app.lyric_hl_current.is_none() {
             row = row.bg(tokens.accent_container().with_alpha(0.6));
         }
 
@@ -266,5 +229,29 @@ fn render_body(
         )))
         .child(div().h(px(120.0)).flex_shrink_0());
 
-    content.child(scroll)
+    // Non-scrolling viewport wrapper: paints the gliding highlight pill BEHIND
+    // the scrolling text in exact viewport coordinates (`content_top + scroll_offset_y`),
+    // so it tracks both animated and manual scrolling pixel-for-pixel.
+    let mut viewport = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden();
+
+    if let Some((content_top, pill_h)) = app.lyric_hl_current {
+        let viewport_y = content_top + f32::from(app.lyrics_scroll.offset().y);
+        viewport = viewport.child(
+            div()
+                .absolute()
+                .left_3()
+                .right_3()
+                .top(px(viewport_y))
+                .h(px(pill_h))
+                .rounded(px(tokens.shape.large))
+                .bg(tokens.accent_container().with_alpha(0.6)),
+        );
+    }
+
+    content.child(viewport.child(scroll))
 }
